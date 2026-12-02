@@ -496,13 +496,16 @@ def test_night_hold_for_export_at_reserve_counts_as_export():
     # zelf oplevert (€0,24, boven export_min_spread). Loont terugleveren, dan loont dit bewaren ook.
     plan = _reserve_case(60)
     holds = [b for b in plan.battery_sessions if b["kind"] == "hold"]
-    assert holds and all("meer terugleveren" in b["reason"] and "+€0,24/kWh" in b["reason"] for b in holds)
+    assert holds and all(b["hold"]["export_kwh"] > b["hold"]["own_kwh"] and "terugleveren" in b["reason"] for b in holds)
+    # De afweging staat erbij: prijs nu tegen de waarde later, en wat het netto oplevert
+    h = holds[0]["hold"]
+    assert h["grid_avg_price"] == 0.33 and h["export_avg_price"] == 0.566 and h["gain_eur"] > 0
 
 
 def test_hold_for_export_is_labelled_as_export():
     plan = _reserve_case(55)
     holds = [b for b in plan.battery_sessions if b["kind"] == "hold"]
-    assert all("meer terugleveren" in b["reason"] for b in holds)
+    assert all(b["hold"]["export_kwh"] > b["hold"]["own_kwh"] for b in holds)
 
 
 def test_hold_off_by_default_but_shows_what_it_would_save():
@@ -861,3 +864,21 @@ def test_charge_block_for_export_is_named():
     use = next(b for b in plan.battery_sessions if b["kind"] == "charge")["use"]
     assert use["export_kwh"] > 5 and use["export_avg_price"] == 0.7
     assert "terug te leveren" in use["why"]
+
+
+def test_hold_block_explains_price_now_vs_later():
+    # Nacht goedkoop laden (€0,40), ochtend en avond duur, middag "maar" €0,85. De accu is te klein
+    # voor de hele dure dag: de middag van het net, de lading voor de avond (€1,25). Per bewaarblok
+    # staat de afweging erbij, met de laadprijs als informatie (die is al betaald).
+    prices = hourly(at(0), [0.40] * 6 + [1.00] * 4 + [0.85] * 3 + [1.25] * 7 + [0.50] * 4)
+    plan = make_plan(cfg(house_load_default_w=2000, battery_capacity_kwh=20, battery_target_soc=100, hold_enabled=True),
+                     prices, State(soc=20), at(0, 5))
+    holds = [b for b in plan.battery_sessions if b["kind"] == "hold" and "hold" in b]
+    mid = [b for b in holds if b["start"] <= at(11).isoformat() < b["end"]]
+    assert mid, plan.battery_sessions
+    h = mid[0]["hold"]
+    assert h["grid_avg_price"] == 0.85
+    assert h["later_avg_price"] > 1.2 and h["gain_eur"] > 0
+    assert h["paid_price"] is not None and h["paid_price"] < 0.85
+    assert "al betaald" in h["why"] and "€0,850" in h["why"]
+    assert by_hour(plan)[11].reasons["ess"].startswith("accu bewaren: huis")

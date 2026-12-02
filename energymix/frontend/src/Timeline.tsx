@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LEVELS, dayTime, eur, slotColor, time } from "./format";
 import { Battery, Car, Plug, Sun } from "./icons";
-import { UseDetails } from "./ChargeUse";
+import { SessionDetail, SessionSummary, hasDetails } from "./ChargeUse";
 import type { BatterySession, Plan, SlotPlan } from "./types";
 
 interface Props {
@@ -29,6 +29,7 @@ export default function Timeline({ plan, tz, cheap, fast, target, reserve }: Pro
   const wrap = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(800);
   const [hover, setHover] = useState<number | null>(null);
+  const [picked, setPicked] = useState<string | null>(null);
 
   useLayoutEffect(() => {
     const el = wrap.current;
@@ -216,10 +217,12 @@ export default function Timeline({ plan, tz, cheap, fast, target, reserve }: Pro
           const w = Math.max(3, x(Date.parse(b.end)) - xs);
           const full = `${BATT_LABEL[b.kind]} ${time(b.start, tz)}–${time(b.end, tz)}`;
           const label = w > full.length * 5.6 + 12 ? full : w > BATT_LABEL[b.kind].length * 5.8 + 12 ? BATT_LABEL[b.kind] : "";
+          const sel = picked === b.start;
           return (
-            <g key={b.start}>
+            <g key={b.start} className="cursor-pointer" onClick={() => setPicked(sel ? null : b.start)}>
               <rect x={xs} y={battTop} width={w} height={PILL_H} rx={6} fill={BATT_COLOR[b.kind]} opacity={b.provisional ? 0.55 : 0.92}
-                stroke={b.provisional ? "#e2e8f0" : undefined} strokeDasharray={b.provisional ? "3 2" : undefined} strokeOpacity={0.6} />
+                stroke={sel ? "#fff" : b.provisional ? "#e2e8f0" : undefined} strokeWidth={sel ? 2 : 1}
+                strokeDasharray={b.provisional && !sel ? "3 2" : undefined} strokeOpacity={sel ? 1 : 0.6} />
               {b.use && <UseStrip use={b.use} x={xs} y={battTop + PILL_H - 4} w={w} />}
               {label && <text x={xs + 7} y={battTop + 12.5} className="fill-slate-950 text-[10.5px] font-semibold">{label}</text>}
             </g>
@@ -276,6 +279,22 @@ export default function Timeline({ plan, tz, cheap, fast, target, reserve }: Pro
           session={plan.battery_sessions.find((b) => Date.parse(b.start) <= Date.parse(h.start) && Date.parse(h.start) < Date.parse(b.end))}
           provisional={prov !== null && Date.parse(h.end) > prov} provIso={provIso ?? null} />
       )}
+      {(() => {
+        const b = plan.battery_sessions.find((s) => s.start === picked);
+        if (!b) return null;
+        return (
+          <div className="relative mt-1 mb-2 rounded-xl border border-white/10 bg-white/[0.03] p-3" style={{ borderLeft: `3px solid ${BATT_COLOR[b.kind]}` }}>
+            <button onClick={() => setPicked(null)} className="absolute right-2 top-1.5 px-1 text-slate-500 hover:text-slate-200" aria-label="sluiten">×</button>
+            <div className="mb-2 flex flex-wrap items-baseline gap-x-2 text-sm">
+              <span className="rounded px-1.5 text-[11px] font-semibold text-slate-950" style={{ background: BATT_COLOR[b.kind] }}>{BATT_LABEL[b.kind]}</span>
+              <span className="font-medium text-slate-100">{dayTime(b.start, tz)} – {time(b.end, tz)}</span>
+              {b.kind !== "hold" && <span className="text-[12px] text-slate-400">{b.kwh.toString().replace(".", ",")} kWh</span>}
+              {b.soc_end !== null && <span className="text-[12px] text-emerald-300">→ {Math.round(b.soc_end)}%</span>}
+            </div>
+            <div className="max-w-md"><SessionDetail b={b} tz={tz} /></div>
+          </div>
+        );
+      })()}
       <Legend />
     </div>
   );
@@ -307,7 +326,7 @@ function UseStrip({ use, x, y, w }: { use: NonNullable<BatterySession["use"]>; x
 function Tooltip({ slot, tz, left, width, session, provisional, provIso }: {
   slot: SlotPlan; tz: string; left: number; width: number; session?: BatterySession; provisional: boolean; provIso: string | null;
 }) {
-  const w = Math.min(session?.use ? 320 : 290, width - 16);
+  const w = Math.min(290, width - 16);
   const l = Math.max(8, Math.min(left - w / 2, width - w - 8));
   const chips: [string, string][] = [];
   if ((slot.setpoint_w ?? 0) < 0) chips.push([BATT_COLOR.export, `Accu terug ${(Math.abs(slot.setpoint_w!) / 1000).toFixed(1)} kW`]);
@@ -354,12 +373,10 @@ function Tooltip({ slot, tz, left, width, session, provisional, provIso }: {
           ))}
         </div>
       )}
-      {session?.use ? (
-        <div className="mt-2 border-t border-white/5 pt-2">
-          <div className="mb-1 text-[11px] text-slate-300">
-            Waarom laden {time(session.start, tz)}–{time(session.end, tz)} ({session.kwh.toString().replace(".", ",")} kWh)?
-          </div>
-          <UseDetails use={session.use} tz={tz} />
+      {session && hasDetails(session) ? (
+        <div className="mt-2 space-y-1 border-t border-white/5 pt-2">
+          <SessionSummary b={session} />
+          <div className="text-[10.5px] text-slate-500">klik op het blok voor de uitleg</div>
         </div>
       ) : (
         main && <p className="mt-2 line-clamp-2 text-[11px] leading-snug text-slate-400">{main}</p>

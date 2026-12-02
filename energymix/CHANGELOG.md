@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.56
+- Bij elk bewaarblok zie je nu in één plaatje waarom de accu bewaart. De paarse staaf is wat het huis
+  nu van het net betaalt. De groene of oranje staaf is wat dezelfde kWh later uit de accu opleveren,
+  door eigen verbruik of terugleveren. De boog ertussen geeft het verschil per kWh, en het grote
+  getal ernaast is de netto winst van dat blok. De grijze, gestreepte staaf is wat de lading kostte. Die
+  is al betaald en telt niet mee in de afweging: het gaat er alleen om wanneer je de kWh gebruikt.
+  Bolletjes eronder laten zien waar de kWh heen gaan (🏠 eigen verbruik, ⚡ terugleveren, 🔋 over).
+- Minder tekst in beeld: klik op een accublok onder de grafiek (Laden, Bewaren) en de uitleg komt eronder
+  te staan. Nog een keer klikken of × sluit hem. In de accu-lijst staat per blok alleen de kern (winst,
+  nu → later), en "▸ waarom?" klapt de uitleg open. De tooltip bij hover blijft kort
+- De reden bij een bewaarblok (ook in de sensor "Energymix accu") rekent het voor: huis X kWh van het
+  net à €nu, de accu bewaart die voor eigen verbruik of terugleveren om …, later €… − nu €… = +€…/kWh,
+  netto +€…
+
 ## 0.2.55
 - Prijzen van morgen eerder: de Tibber-app toont ze rond 13:05, maar de Tibber-API geeft ze pas rond
   13:30 à 13:45. Heb je de EnergyZero-integratie in Home Assistant, dan plant hij na 13:00 alvast met

@@ -45,6 +45,8 @@ export interface BatterySession {
   reason: string;
   /** Laadblok: waar de geladen stroom heen gaat (eigen verbruik, terugleveren, na de bekende prijzen) */
   use?: ChargeUse;
+  /** Bewaarblok: prijs nu tegen wat dezelfde kWh later in de accu waard zijn */
+  hold?: HoldUse;
   /** Na de volgende prijsupdate (±13:00): kan nog veranderen */
   provisional?: boolean;
 }
@@ -61,6 +63,26 @@ export interface ChargeUse {
   end_value: number;
   end_why: string;
   cost_eur: number;
+  gain_eur: number;
+  why: string;
+}
+
+export interface HoldUse {
+  start: string;
+  grid_kwh: number;
+  grid_avg_price: number;
+  grid_cost_eur: number;
+  own_kwh: number;
+  own_avg_price: number | null;
+  own_at: string | null;
+  export_kwh: number;
+  export_avg_price: number | null;
+  export_at: string | null;
+  end_kwh: number;
+  end_value: number;
+  end_why: string;
+  later_avg_price: number | null;
+  paid_price: number | null;
   gain_eur: number;
   why: string;
 }
