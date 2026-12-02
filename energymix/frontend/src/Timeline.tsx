@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LEVELS, dayTime, eur, slotColor, time } from "./format";
 import { Battery, Car, Plug, Sun } from "./icons";
-import { UseDetails } from "./ChargeUse";
+import { HoldDetails, UseDetails } from "./ChargeUse";
 import type { BatterySession, Plan, SlotPlan } from "./types";
 
 interface Props {
@@ -307,7 +307,7 @@ function UseStrip({ use, x, y, w }: { use: NonNullable<BatterySession["use"]>; x
 function Tooltip({ slot, tz, left, width, session, provisional, provIso }: {
   slot: SlotPlan; tz: string; left: number; width: number; session?: BatterySession; provisional: boolean; provIso: string | null;
 }) {
-  const w = Math.min(session?.use ? 320 : 290, width - 16);
+  const w = Math.min(session?.use || session?.hold ? 320 : 290, width - 16);
   const l = Math.max(8, Math.min(left - w / 2, width - w - 8));
   const chips: [string, string][] = [];
   if ((slot.setpoint_w ?? 0) < 0) chips.push([BATT_COLOR.export, `Accu terug ${(Math.abs(slot.setpoint_w!) / 1000).toFixed(1)} kW`]);
@@ -360,6 +360,13 @@ function Tooltip({ slot, tz, left, width, session, provisional, provIso }: {
             Waarom laden {time(session.start, tz)}–{time(session.end, tz)} ({session.kwh.toString().replace(".", ",")} kWh)?
           </div>
           <UseDetails use={session.use} tz={tz} />
+        </div>
+      ) : session?.hold ? (
+        <div className="mt-2 border-t border-white/5 pt-2">
+          <div className="mb-1 text-[11px] text-slate-300">
+            Waarom bewaren {time(session.start, tz)}–{time(session.end, tz)}?
+          </div>
+          <HoldDetails hold={session.hold} tz={tz} />
         </div>
       ) : (
         main && <p className="mt-2 line-clamp-2 text-[11px] leading-snug text-slate-400">{main}</p>

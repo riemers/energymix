@@ -1,6 +1,6 @@
 import { eur, relDay, time } from "./format";
 import { BATT_COLOR, BATT_LABEL, CAR_COLOR } from "./Timeline";
-import { UseDetails } from "./ChargeUse";
+import { HoldDetails, UseDetails } from "./ChargeUse";
 import type { Live, Plan } from "./types";
 
 const KIND: Record<string, string> = {
@@ -136,6 +136,8 @@ export default function Sessions({ plan, tz, live }: { plan: Plan; tz: string; l
                   </div>
                   {b.use ? (
                     <div className="mt-1"><UseDetails use={b.use} tz={tz} /></div>
+                  ) : b.hold ? (
+                    <div className="mt-1"><HoldDetails hold={b.hold} tz={tz} /></div>
                   ) : (
                     <div className="truncate text-[11px] text-slate-500" title={b.reason}>{b.reason}</div>
                   )}

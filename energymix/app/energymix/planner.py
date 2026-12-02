@@ -389,8 +389,16 @@ def make_plan(
     car.sessions = _car_sessions(plans, car, state, speed_eff, cfg.zappi_max_w / 1000)
     sessions = _battery_sessions(plans)
     uses = {u["start"]: u for u in summary.get("charge_uses", [])}
+    huses = {u["start"]: u for u in summary.get("hold_uses", [])}
     pub = next_price_update(tz, now, [s for s in prices if s.end > now])
     for b in sessions:
+        if b["kind"] == "hold" and b["start"] in huses:
+            u = b["hold"] = huses[b["start"]]
+            u["why"] = _nl(hold_use_text(u, tz, now))
+            for sp in plans:
+                if b["start"] <= sp.start.isoformat() < b["end"] and sp.reasons.get("ess", "").startswith("accu bewaren"):
+                    sp.reasons["ess"] = "accu bewaren: " + u["why"]
+            b["reason"] = "accu bewaren: " + u["why"]
         if b["kind"] == "charge" and b["start"] in uses:
             u = b["use"] = uses[b["start"]]
             u["why"] = _nl(charge_use_text(u, tz, now))
@@ -421,6 +429,34 @@ def charge_use_text(u: dict, tz, now: datetime) -> str:
         parts.append(f"{k(u['end_kwh'])} kWh blijft in de accu voor na de bekende prijzen "
                      f"(gerekend à €{u['end_value']:.3f}: {u['end_why']})")
     return "; ".join(parts) if parts else "weinig effect"
+
+
+def hold_use_text(u: dict, tz, now: datetime) -> str:
+    """Waarom een bewaar-blok: prijs nu tegen wat dezelfde kWh later waard is."""
+    def k(x: float) -> str:
+        return f"{x:.1f}".replace(".", ",")
+    later = []
+    if u["own_kwh"] >= 0.1:
+        later.append(f"{k(u['own_kwh'])} kWh eigen verbruik"
+                     + (f" (vooral om {_fmt(datetime.fromisoformat(u['own_at']), tz, now)}, gem. €{u['own_avg_price']:.3f})"
+                        if u["own_at"] else ""))
+    if u["export_kwh"] >= 0.1:
+        later.append(f"{k(u['export_kwh'])} kWh terugleveren"
+                     + (f" (vooral om {_fmt(datetime.fromisoformat(u['export_at']), tz, now)}, gem. €{u['export_avg_price']:.3f})"
+                        if u["export_at"] else ""))
+    if u["end_kwh"] >= 0.1:
+        later.append(f"{k(u['end_kwh'])} kWh blijft over (gerekend à €{u['end_value']:.3f})")
+    text = (f"huis {k(u['grid_kwh'])} kWh van het net à gem. €{u['grid_avg_price']:.3f}; "
+            f"de accu bewaart die kWh voor " + (" en ".join(later) if later else "niets"))
+    if u.get("later_avg_price") is not None:
+        d = u["later_avg_price"] - u["grid_avg_price"]
+        text += (f": later €{u['later_avg_price']:.3f} − nu €{u['grid_avg_price']:.3f} = "
+                 f"{'+' if d >= 0 else '−'}€{abs(d):.3f}/kWh")
+    text += f", netto {'+' if u['gain_eur'] >= 0 else '−'}€{abs(u['gain_eur']):.2f}"
+    if u.get("paid_price") is not None:
+        text += (f". De lading is al betaald (gem. €{u['paid_price']:.3f}); die kosten zijn hetzelfde of je nu "
+                 "bewaart of niet")
+    return text
 
 
 def next_price_update(tz, now: datetime, slots) -> datetime | None:
@@ -1679,10 +1715,76 @@ def _plan_battery(cfg, tz, now, slots, plans: list[SlotPlan], state: State, fc: 
             "gain_eur": round(total(alt_c) - cur_total, 2),
         })
 
+    # Per bewaar-blok dezelfde vraag: wat als de accu in dit blok gewoon het huis voedt? Dan haalt hij
+    # nu minder van het net, maar mist hij die kWh later (duurder bijkopen, minder terugleveren, of
+    # minder over aan het eind). De stroom in de accu is al betaald; het gaat alleen om wanneer hij
+    # gebruikt wordt. Laat zien: prijs nu tegen de waarde later, en wat dat netto oplevert.
+    hold_uses: list[dict] = []
+    now_h = simulate()
+    now_total = total(now_h)
+    hblocks: list[list[int]] = []
+    for i in range(n):
+        if hold[i] and not min(gc[i], now_h.imp[i]) > EPS:
+            if hblocks and hblocks[-1][-1] == i - 1:
+                hblocks[-1].append(i)
+            else:
+                hblocks.append([i])
+    for blk in hblocks:
+        for k in blk:
+            hold[k] = False
+        alt_h = simulate()
+        for k in blk:
+            hold[k] = True
+        others = [k for k in range(n) if k not in blk]
+        now_kwh = sum(max(0.0, now_h.imp[k] - alt_h.imp[k]) for k in blk)
+        if now_kwh <= EPS:
+            continue
+        now_cost = sum(max(0.0, now_h.imp[k] - alt_h.imp[k]) * plans[k].price for k in blk)
+        more = {k: alt_h.imp[k] - now_h.imp[k] for k in others if alt_h.imp[k] - now_h.imp[k] > 0.01}
+        # Ook zonnestroom die anders niet de accu in kan telt hier mee: alles wat meer teruggaat
+        sold = {k: now_h.exp[k] - alt_h.exp[k] for k in others if now_h.exp[k] - alt_h.exp[k] > 0.01}
+        own_kwh = sum(more.values())
+        export_kwh = sum(sold.values())
+        end_kwh = max(0.0, (now_h.terminal_e - alt_h.terminal_e) * eff_d)
+        # Wat dezelfde kWh later opleveren, per kWh die het huis nu van het net haalt: de winst van het
+        # bewaren plus wat het net nu kost. Zo klopt "later − nu" precies met de netto winst.
+        gain_h = total(alt_h) - now_total
+        later_eur = gain_h + now_cost
+        later_kwh = now_kwh
+        top_own = max(more, key=lambda k: more[k] * plans[k].price) if more else None
+        top_sold = max(sold, key=lambda k: sold[k] * plans[k].sell_price) if sold else None
+        # Wat kostte de lading? Gemiddelde van al het laden van het net vóór dit blok (alleen ter info:
+        # dat bedrag is al betaald, of je nu bewaart of niet)
+        paid = None
+        pk = [k for k in range(blk[0]) if min(gc[k], now_h.imp[k]) > EPS]
+        bought = sum(min(gc[k], now_h.imp[k]) for k in pk)
+        if bought > 0.5:
+            paid = round(sum(min(gc[k], now_h.imp[k]) * plans[k].price for k in pk) / bought, 4)
+        hold_uses.append({
+            "start": plans[blk[0]].start.isoformat(),
+            "grid_kwh": round(now_kwh, 1),
+            "grid_avg_price": round(now_cost / now_kwh, 4),
+            "grid_cost_eur": round(now_cost, 2),
+            "own_kwh": round(own_kwh, 1),
+            "own_avg_price": round(sum(v * plans[k].price for k, v in more.items()) / own_kwh, 4) if own_kwh > EPS else None,
+            "own_at": plans[top_own].start.isoformat() if top_own is not None else None,
+            "export_kwh": round(export_kwh, 1),
+            "export_avg_price": (round(sum(v * plans[k].sell_price for k, v in sold.items()) / export_kwh, 4)
+                                 if export_kwh > EPS else None),
+            "export_at": plans[top_sold].start.isoformat() if top_sold is not None else None,
+            "end_kwh": round(end_kwh, 1),
+            "end_value": round(terminal_value, 4),
+            "end_why": terminal_why,
+            "later_avg_price": round(later_eur / later_kwh, 4) if later_kwh > EPS else None,
+            "paid_price": paid,
+            "gain_eur": round(gain_h, 2),
+        })
+
     if state.soc is not None and cap:
         lowest = min(range(n), key=lambda k: cur.soc_e[k]) if n else None
         summary = {
             "charge_uses": charge_uses,
+            "hold_uses": hold_uses,
             "cost_eur": round(cur_total + cur.terminal_e * terminal_value, 2),
             "baseline_cost_eur": round(base_total + base.terminal_e * terminal_value, 2),
             "saving_eur": round(base_total - cur_total, 2),
