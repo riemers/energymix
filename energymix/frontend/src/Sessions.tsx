@@ -1,6 +1,7 @@
 import { eur, relDay, time } from "./format";
 import { BATT_COLOR, BATT_LABEL, CAR_COLOR } from "./Timeline";
-import { HoldDetails, UseDetails } from "./ChargeUse";
+import { useState } from "react";
+import { SessionDetail, SessionSummary, hasDetails } from "./ChargeUse";
 import type { Live, Plan } from "./types";
 
 const KIND: Record<string, string> = {
@@ -23,6 +24,7 @@ function span(start: string, end: string, tz: string) {
 export default function Sessions({ plan, tz, live }: { plan: Plan; tz: string; live?: Live }) {
   const car = plan.car;
   const liveCar = live?.cars.find((c) => c.name === car.name);
+  const [open, setOpen] = useState<string | null>(null);
   return (
     <div className="mt-4 grid gap-4 border-t border-white/5 pt-4 md:grid-cols-2">
       <div className="min-w-0">
@@ -124,7 +126,8 @@ export default function Sessions({ plan, tz, live }: { plan: Plan; tz: string; l
         {plan.battery_sessions.length ? (
           <ul className="space-y-1.5">
             {plan.battery_sessions.slice(0, 8).map((b) => (
-              <li key={b.start} className={`flex items-start gap-3 rounded-lg px-3 py-2 ${b.provisional ? "border border-dashed border-white/10 bg-white/[0.015]" : "bg-white/[0.03]"}`}>
+              <li key={b.start} onClick={() => hasDetails(b) && setOpen(open === b.start ? null : b.start)}
+                className={`flex items-start gap-3 rounded-lg px-3 py-2 ${hasDetails(b) ? "cursor-pointer hover:bg-white/[0.05]" : ""} ${b.provisional ? "border border-dashed border-white/10 bg-white/[0.015]" : "bg-white/[0.03]"}`}>
                 <span className="mt-0.5 w-1 shrink-0 self-stretch rounded-full" style={{ background: BATT_COLOR[b.kind], opacity: b.provisional ? 0.5 : 1 }} />
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-baseline gap-x-2 text-sm">
@@ -133,14 +136,11 @@ export default function Sessions({ plan, tz, live }: { plan: Plan; tz: string; l
                     {b.provisional && (
                       <span className="rounded border border-dashed border-slate-500 px-1.5 text-[10.5px] text-slate-400" title="Na de volgende prijsupdate (±13:00) kan dit nog veranderen">voorlopig</span>
                     )}
+                    {hasDetails(b) && <span className="text-[10.5px] text-slate-500">{open === b.start ? "▾" : "▸ waarom?"}</span>}
                   </div>
-                  {b.use ? (
-                    <div className="mt-1"><UseDetails use={b.use} tz={tz} /></div>
-                  ) : b.hold ? (
-                    <div className="mt-1"><HoldDetails hold={b.hold} tz={tz} /></div>
-                  ) : (
-                    <div className="truncate text-[11px] text-slate-500" title={b.reason}>{b.reason}</div>
-                  )}
+                  <div className="mt-0.5">
+                    {open === b.start ? <div className="mt-1"><SessionDetail b={b} tz={tz} /></div> : <SessionSummary b={b} />}
+                  </div>
                 </div>
                 <div className="shrink-0 text-right text-[12px] tabular-nums">
                   {b.kind !== "hold" && <span className="text-slate-400">{b.kwh} kWh</span>}

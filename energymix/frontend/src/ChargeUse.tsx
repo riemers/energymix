@@ -1,5 +1,5 @@
 import { eur, relDay } from "./format";
-import type { ChargeUse, HoldUse } from "./types";
+import type { BatterySession, ChargeUse, HoldUse } from "./types";
 
 // Waar de stroom van een laadblok heen gaat
 export const USE_COLOR = { own: "#34d399", export: "#fbbf24", end: "#94a3b8" };
@@ -144,4 +144,40 @@ export function HoldDetails({ hold, tz }: { hold: HoldUse; tz: string }) {
       </div>
     </div>
   );
+}
+
+const sign = (v: number) => `${v >= 0 ? "+" : ""}${eur(v, 2)}`;
+
+/** Eén regel per accublok: de kern, zonder uitleg (die komt bij aanklikken) */
+export function SessionSummary({ b }: { b: BatterySession }) {
+  if (b.hold) {
+    const later = b.hold.later_avg_price;
+    return (
+      <span className="flex flex-wrap items-center gap-x-2 text-[11px] text-slate-400">
+        <b className={`font-semibold ${b.hold.gain_eur >= 0 ? "text-emerald-300" : "text-red-300"}`}>{sign(b.hold.gain_eur)}</b>
+        <span>
+          <span style={{ color: "#a5b4fc" }}>nu {eur(b.hold.grid_avg_price, 2)}</span>
+          {later !== null && <> → <span className="text-emerald-300">later {eur(later, 2)}</span></>}
+        </span>
+      </span>
+    );
+  }
+  if (b.use) {
+    return (
+      <span className="flex items-center gap-2 text-[11px] text-slate-400">
+        <b className={`font-semibold ${b.use.gain_eur >= 0 ? "text-emerald-300" : "text-red-300"}`}>{sign(b.use.gain_eur)}</b>
+        <span className="w-24"><UseBar use={b.use} height={5} /></span>
+      </span>
+    );
+  }
+  return <span className="block truncate text-[11px] text-slate-500" title={b.reason}>{b.reason}</span>;
+}
+
+export const hasDetails = (b: BatterySession) => !!(b.hold || b.use);
+
+/** De uitleg van een accublok: plaatje bij bewaren, verdeling bij laden, anders de reden */
+export function SessionDetail({ b, tz }: { b: BatterySession; tz: string }) {
+  if (b.hold) return <HoldDetails hold={b.hold} tz={tz} />;
+  if (b.use) return <UseDetails use={b.use} tz={tz} />;
+  return <p className="text-[11px] leading-snug text-slate-400">{b.reason}</p>;
 }
