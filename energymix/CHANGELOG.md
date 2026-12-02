@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.57
+- Accublokken onder de grafiek konden niet worden aangeklikt. De lichte markering van het kwartier onder
+  de muis lag over de blokken heen en ving de klik op. De klik wordt nu op de grafiek zelf afgehandeld,
+  dus klikken op Laden of Bewaren opent de uitleg weer
+
 ## 0.2.56
 - Bij elk bewaarblok zie je nu in één plaatje waarom de accu bewaart. De paarse staaf is wat het huis
   nu van het net betaalt. De groene of oranje staaf is wat dezelfde kWh later uit de accu opleveren,
