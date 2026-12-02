@@ -120,12 +120,22 @@ export default function Timeline({ plan, tz, cheap, fast, target, reserve }: Pro
     const i = slots.findIndex((s) => Date.parse(s.start) <= t && t < Date.parse(s.end));
     setHover(i >= 0 ? i : null);
   };
+  // Klik op de accu-baan: het blok onder de muis openen of dichtklappen. Op de svg zelf, zodat lagen
+  // die over de blokken liggen (hover-markering, "nu"-lijn) de klik niet opvangen.
+  const onClick = (e: React.MouseEvent<SVGSVGElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const py = e.clientY - rect.top;
+    if (py < battTop - 2 || py > battTop + PILL_H + 2) return;
+    const t = t0 + ((e.clientX - rect.left - PAD_L) / (width - PAD_L - PAD_R)) * (t1 - t0);
+    const b = plan.battery_sessions.find((s) => Date.parse(s.start) <= t && t < Date.parse(s.end));
+    if (b) setPicked(picked === b.start ? null : b.start);
+  };
   const h = hover !== null ? slots[hover] : null;
   const gridPrices = niceTicks(min, max);
 
   return (
     <div ref={wrap} className="relative w-full select-none">
-      <svg width={width} height={totalH} className="block touch-none" onPointerMove={onMove} onPointerLeave={() => setHover(null)}>
+      <svg width={width} height={totalH} className="block touch-none" onPointerMove={onMove} onPointerLeave={() => setHover(null)} onClick={onClick}>
         <defs>
           <pattern id="provhatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
             <rect width="8" height="8" fill="#0f172a" opacity="0.4" />
@@ -219,7 +229,7 @@ export default function Timeline({ plan, tz, cheap, fast, target, reserve }: Pro
           const label = w > full.length * 5.6 + 12 ? full : w > BATT_LABEL[b.kind].length * 5.8 + 12 ? BATT_LABEL[b.kind] : "";
           const sel = picked === b.start;
           return (
-            <g key={b.start} className="cursor-pointer" onClick={() => setPicked(sel ? null : b.start)}>
+            <g key={b.start} className="cursor-pointer">
               <rect x={xs} y={battTop} width={w} height={PILL_H} rx={6} fill={BATT_COLOR[b.kind]} opacity={b.provisional ? 0.55 : 0.92}
                 stroke={sel ? "#fff" : b.provisional ? "#e2e8f0" : undefined} strokeWidth={sel ? 2 : 1}
                 strokeDasharray={b.provisional && !sel ? "3 2" : undefined} strokeOpacity={sel ? 1 : 0.6} />
@@ -271,7 +281,7 @@ export default function Timeline({ plan, tz, cheap, fast, target, reserve }: Pro
           </g>
         )}
 
-        {h && <rect x={x(Date.parse(h.start))} y={0} width={x(Date.parse(h.end)) - x(Date.parse(h.start))} height={totalH - AXIS_H} fill="#fff" opacity={0.06} />}
+        {h && <rect x={x(Date.parse(h.start))} y={0} width={x(Date.parse(h.end)) - x(Date.parse(h.start))} height={totalH - AXIS_H} fill="#fff" opacity={0.06} pointerEvents="none" />}
       </svg>
 
       {h && (
