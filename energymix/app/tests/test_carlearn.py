@@ -63,3 +63,22 @@ def test_today_totals_integrates_samples(tmp_path):
                          house_w=700, zappi_w=0, price=0.2)
     t = store.today_totals(tz)
     assert t["pv"] == 2.0 and t["house"] == 0.7 and t["grid_out"] == 0.5 and t["battery_net"] == -1.0
+
+
+def test_today_totals_grid_money(tmp_path):
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo("Europe/Amsterdam")
+    store = Store(tmp_path / "t.db")
+    start = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0)
+    for m in range(61):  # 1 uur 1 kW afnemen à €0,30
+        store.add_sample(start + timedelta(minutes=m), soc=50, pv_w=0, grid_w=1000, battery_w=0,
+                         house_w=1000, zappi_w=0, price=0.30)
+    for m in range(61, 121):  # 1 uur 2 kW terugleveren à €0,25
+        store.add_sample(start + timedelta(minutes=m), soc=50, pv_w=0, grid_w=-2000, battery_w=-2000,
+                         house_w=0, zappi_w=0, price=0.25)
+    t = store.today_totals(tz)
+    assert t["grid_in_eur"] == 0.3 and t["grid_out_eur"] == 0.5
+    # Kale terugleverprijs: energiebelasting eraf
+    t = store.today_totals(tz, energy_tax=0.10, export_total=False)
+    assert t["grid_out_eur"] == 0.3

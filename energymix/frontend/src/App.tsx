@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { getDecisions, getLive, getStats, getStatus, replan } from "./api";
 import Controls from "./Controls";
+import DayMoney from "./DayMoney";
 import Flow from "./Flow";
 import Phases from "./Phases";
 import { COMPONENTS, LEVELS, dayTime, eur, relDay, slotColor, time, timeSec, valueLabel, watt } from "./format";
@@ -228,10 +229,10 @@ function Overview({ status, live, onStatus }: { status: Status; live: Live; onSt
             <div className="flex flex-wrap justify-end gap-1.5">
               {plan.summary.target_reached_at && <Badge tone="green">accu {status.battery_target_soc}% om {relDay(plan.summary.target_reached_at, tz)}</Badge>}
               {plan.car.full_at && <Badge tone="pink">{plan.car.name ?? "auto"} vol om {relDay(plan.car.full_at, tz)}</Badge>}
-              {(plan.summary.saving_eur ?? 0) > 0.05 && <Badge tone="amber">besparing ≈ {eur(plan.summary.saving_eur!, 2)}</Badge>}
             </div>
           }
         >
+          <DayMoney plan={plan} today={status.today} tz={tz} />
           <Timeline plan={plan} tz={tz} cheap={status.cheap_price} fast={status.force_fast_price}
             target={status.battery_target_soc} reserve={status.battery_reserve_soc} />
           <Sessions plan={plan} tz={tz} live={live} />

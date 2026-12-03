@@ -1,5 +1,14 @@
 # Changelog
 
+## Nog niet uitgebracht
+- Boven de planning staat per dag wat het net kost (afname x prijs) en wat terugleveren oplevert,
+  met de kWh erbij en het saldo. Vandaag telt wat al gemeten is (volle kleur) plus de rest van de
+  planning (licht). Morgen verschijnt zodra de prijzen er zijn. De besparing t.o.v. niets doen staat
+  er klein onder in plaats van rechtsboven
+- Onder de prijsgrafiek een eigen grafiek met kWh per kwartier: van het net (blauw) en terug (geel)
+  als staafjes, accu laden/leveren als groen vlak, huis, auto en zon als lijnen. Zo blijft de
+  prijsgrafiek rustig. Met de muis zie je de kWh van dat kwartier ook in de tooltip
+
 ## 0.2.58
 - 's Avonds werd soms al geladen in duurdere kwartieren terwijl het later in de nacht goedkoper was,
   en dan was de accu midden in de nacht al vol. Oorzaak: het bijladen "voor de marge". Zakt de accu
