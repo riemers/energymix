@@ -1554,7 +1554,7 @@ def _plan_battery(cfg, tz, now, slots, plans: list[SlotPlan], state: State, fc: 
     pricey = [k for k in range(1, n) if plans[k].start < day_end and plans[k].price > cheap_limit
               and plans[k].house_kwh > plans[k].pv_kwh + EPS]
     if cfg.grid_charge_enabled and margin_e > floor_e + EPS and pricey:
-        for _ in range(8):
+        for _ in range(24):
             # Laagste punt eerst; kan dat nergens goedkoper, dan het volgende
             later = sorted((cur.soc_e[k], k) for k in pricey if margin_e - cur.soc_e[k] > 0.05)
             pick = None
@@ -1569,26 +1569,36 @@ def _plan_battery(cfg, tz, now, slots, plans: list[SlotPlan], state: State, fc: 
             if pick is None:
                 break
             low, m, cands = pick
-            short = margin_e - low
-            need = short / eff_c
             added = 0.0
             for k in cands:
+                need = (margin_e - cur.soc_e[m]) / eff_c
                 if need <= EPS:
                     break
                 d = min(step_charge[k] - gc[k], need)
+                keep_hold = hold[k]
                 gc[k] += d
                 hold[k] = False
-                need -= d
+                sim = simulate()
+                # Komt het ook echt aan bij het lage punt? Loopt de accu ertussen vol (de goedkopere
+                # uren erna laden hem toch al vol), dan duwt dit alleen goedkopere lading weg: dan
+                # laadt hij eerder en duurder, en zit er om het lage punt niets extra in.
+                rise = sim.soc_e[m] - cur.soc_e[m]
+                if rise < 0.5 * d * eff_c:
+                    gc[k] -= d
+                    hold[k] = keep_hold
+                    continue
+                cur, cur_total = sim, total(sim)
                 added += d
                 charge_why[k] = (
                     f"laden voor de marge à €{plans[k].price:.3f}: anders om {_fmt(plans[m].start, tz, now)} "
                     f"op {low / cap * 100:.0f}% (marge tot {floor_label(cfg, state)})"
                 )
             margin_kwh += added
-            cur = simulate()
-            cur_total = total(cur)
             if added <= EPS:
-                break
+                # Hier helpt bijladen niet (accu loopt ervoor al vol): dit punt overslaan
+                pricey = [k for k in pricey if k != m]
+                if not pricey:
+                    break
 
     # Passthrough: het huis direct van het net terwijl de accu zijn lading houdt (bewaren, of de
     # accu is vol in een laadkwartier). Wat levert dat op? Vergelijk met dezelfde planning waarin
