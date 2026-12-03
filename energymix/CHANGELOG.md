@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.59
+- Nieuw: de exacte berekening. Naast de gewone planner (die stap voor stap kiest) rekent een rekenmodel
+  alle kwartieren tegelijk door: laden, bewaren en terugleveren, met dezelfde accu, reserve, marge,
+  laad- en terugleververmogens en drempels. Dat vindt combinaties die stap voor stap gemist worden,
+  zoals tussen de middag het huis van het net laten draaien, zodat er om 16:45 (€1,02) nog genoeg boven
+  de reserve zit om terug te leveren in plaats van alles om 14:45 (€0,93) weg te geven.
+- In het dashboard, onder de planning: de kaart "Exacte berekening" met twee balken (nu / exact) en
+  wat het scheelt in euro's. Standaard rekent hij alleen mee en stuurt hij niet.
+- Instellingen › Strategie › "Planning": op exact zetten en hij gebruikt de exacte planning, maar alleen
+  als die na narekenen met dezelfde simulatie minstens €0,05 goedkoper is. De regel "onder de vulprijs
+  vol laden" gaat altijd voor.
+- Reserve automatisch: de exacte berekening rekent naast jouw reserve ook een paar lagere standen door
+  (tot minimum + marge) en laat per stand zien wat het oplevert. Met "Reserve bij de exacte planning" op
+  automatisch kiest hij zelf een lagere reserve, maar alleen als dat minstens €0,25 extra oplevert
+  (instelbaar). Voorbeeld 4 december: 25% → 15% scheelt ±€1, daaronder nog maar een paar cent, dus 15%
+- De planning wordt nu in een aparte thread berekend, zodat de live-waarden blijven lopen
+- Nieuwe afhankelijkheid: highspy (de HiGHS-solver), een paar MB
+
 ## 0.2.58
 - 's Avonds werd soms al geladen in duurdere kwartieren terwijl het later in de nacht goedkoper was,
   en dan was de accu midden in de nacht al vol. Oorzaak: het bijladen "voor de marge". Zakt de accu
