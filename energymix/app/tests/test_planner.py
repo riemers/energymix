@@ -898,3 +898,62 @@ def test_margin_does_not_charge_early_when_battery_fills_before_the_low_point():
     assert max(s.soc for s in plan.slots) == 100.0
     assert not any("marge" in s.reasons.get("ess", "") for s in plan.slots)
     assert plan.summary["margin_charge_kwh"] == 0
+
+
+# Echte kwartierprijzen 3 dec 21:45 t/m 4 dec 23:45 (overdag €0,77–1,02)
+DEC4 = [0.5269, 0.5768, 0.5415, 0.5264, 0.4949, 0.5153, 0.4865, 0.4804, 0.464, 0.5193, 0.4988, 0.465, 0.4501, 0.4794,
+        0.4698, 0.477, 0.4793, 0.4699, 0.4758, 0.4731, 0.4624, 0.4765, 0.462, 0.4565, 0.4514, 0.4521, 0.448, 0.4435,
+        0.4381, 0.4609, 0.4504, 0.4382, 0.4502, 0.4383, 0.4985, 0.508, 0.5526, 0.6186, 0.7659, 0.8809, 0.9093, 0.9738,
+        0.9463, 0.9447, 0.9118, 0.9404, 0.9247, 0.9312, 0.9857, 0.9302, 0.9779, 0.8947, 0.9151, 0.8565, 0.8522, 0.8447,
+        0.8263, 0.7912, 0.7717, 0.7858, 0.82, 0.8424, 0.8376, 0.8273, 0.825, 0.8213, 0.8419, 0.9054, 0.9353, 0.9336,
+        0.9602, 0.9655, 0.9931, 0.9838, 1.0119, 0.9526, 1.0161, 0.9072, 0.9498, 0.9349, 0.9685, 0.9173, 0.8951, 0.9296,
+        0.9383, 0.91, 0.8445, 0.8603, 0.7637, 0.7598, 0.6771, 0.622, 0.5755, 0.5834, 0.5626, 0.5399, 0.504, 0.5369,
+        0.5096, 0.5012, 0.4745, 0.4864, 0.4603, 0.4563, 0.4466]
+
+
+def _dec4(mode, **kw):
+    start = datetime(2026, 12, 3, 21, 45, tzinfo=TZ)
+    prices = build_slots((start + timedelta(minutes=15 * i), p, None) for i, p in enumerate(DEC4))
+    c = cfg(house_load_default_w=1500, export_enabled=True, hold_enabled=True, battery_reserve_soc=15,
+            battery_target_soc=100, battery_margin_pct=5, battery_nominal_voltage=52, victron_phases="1,2,3",
+            export_max_w=9600, planner_mode=mode)
+    for k, v in kw.items():
+        setattr(c, k, v)
+    return make_plan(c, prices, State(soc=20, min_soc=1), datetime(2026, 12, 3, 21, 47, tzinfo=TZ))
+
+
+def test_exact_plan_finds_dearest_export_quarters_but_only_shows_by_default():
+    # Stap voor stap levert hij 14:45–15:30 terug (€0,93–0,97) en is hij daarna op de reserve; exact
+    # bewaart de accu tussen de middag en levert ook 15:45–16:45 terug (€0,95–1,02)
+    plan = _dec4("step")
+    x = plan.summary["exact"]
+    assert x["ok"] and not x["adopted"] and x["gain_eur"] > 0.3
+    late = [b for b in x["exact_blocks"] if b["kind"] == "export" and b["end"] > "2026-12-04T16:30"]
+    assert late, x["exact_blocks"]
+    # Standaard stuurt de gewone planning
+    h = {s.start.astimezone(TZ).strftime("%d %H:%M"): s for s in plan.slots}
+    assert h["04 16:45"].export_kwh == 0
+
+
+def test_exact_plan_is_used_when_chosen_and_cheaper():
+    step, exact = _dec4("step"), _dec4("exact")
+    assert exact.summary["exact"]["adopted"]
+    assert exact.summary["saving_eur"] > step.summary["saving_eur"] + 0.3
+    h = {s.start.astimezone(TZ).strftime("%d %H:%M"): s for s in exact.slots}
+    assert h["04 16:45"].export_kwh > 0.5
+    assert "exacte berekening" in h["04 16:45"].reasons["setpoint"]
+    assert min(s.soc for s in exact.slots) >= 1.0
+
+
+def test_exact_plan_picks_lower_reserve_only_when_it_pays():
+    # Reserve 25%: 15% levert duidelijk meer op (meer terugleveren in de dure middag), daaronder
+    # haast niets meer. Automatisch kiest hij 15%, niet het minimum.
+    plan = _dec4("exact", battery_reserve_soc=25, reserve_mode="auto")
+    x = plan.summary["exact"]
+    gains = {r["pct"]: r["gain_eur"] for r in x["reserves"]}
+    assert gains[15] > gains[25] + 0.5
+    assert x["reserve_pct"] == 15 and x["adopted"]
+    assert min(s.soc for s in plan.slots if s.export_kwh > 0.1) >= 14.5
+    # Vast: hij blijft op 25%, maar laat wel zien wat lager zou opleveren
+    fixed = _dec4("exact", battery_reserve_soc=25)
+    assert fixed.summary["exact"]["reserve_pct"] == 25 and fixed.summary["exact"]["reserve_best_pct"] == 15

@@ -388,7 +388,9 @@ class Engine:
         self.state = self.collect()
         await self._boost_auto_off()
         history = list({p.start: p for p in [*self.store.price_history(8), *self.prices]}.values())
-        self.plan = make_plan(self.cfg, self.prices, self.state, now, self.forecast(now), history)
+        # In een thread: de exacte berekening kan op een Raspberry Pi een paar seconden duren, en de
+        # live-lus (elke 2 s) moet blijven lopen
+        self.plan = await asyncio.to_thread(make_plan, self.cfg, self.prices, self.state, now, self.forecast(now), history)
         self.story = tell(self.plan, self.state, self.tz)
         if self.provisional_since and any(p.level == energyzero.PROVISIONAL for p in self.prices):
             self.story.append("De prijzen van morgen zijn nog voorlopig: beursprijs van EnergyZero plus de opslag van "
