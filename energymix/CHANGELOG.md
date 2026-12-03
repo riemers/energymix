@@ -2,7 +2,7 @@
 
 ## Nog niet uitgebracht
 - Dagkaartjes: het saldo staat nu als "te betalen" (positief als je betaalt) of "te ontvangen", en
-  eronder wat je verbruik per kWh kost: te betalen gedeeld door wat huis en auto die dag gebruiken
+  eronder "hierdoor is je verbruik X ct/kWh": te betalen gedeeld door wat huis en auto die dag gebruiken
   (ook de stroom die uit de accu of van de zon kwam). Zo zie je welke kWh-prijs je dankzij het
   slimme laden, bewaren en terugleveren eigenlijk betaalt
 
