@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.58
+- 's Avonds werd soms al geladen in duurdere kwartieren terwijl het later in de nacht goedkoper was,
+  en dan was de accu midden in de nacht al vol. Oorzaak: het bijladen "voor de marge". Zakt de accu
+  de volgende dag (na terugleveren en verbruik) onder minimum + marge, dan zocht hij nog vrije
+  laadkwartieren vóór dat moment, en dat waren alleen nog de duurdere avondkwartieren. Die lading
+  komt daar nooit aan: de accu loopt 's nachts toch vol, dus het duwde alleen goedkope nachtstroom
+  weg. Nu telt een kwartier voor de marge alleen als de accu op het lage punt ook echt voller is.
+  Met de prijzen van 3 december scheelt dat ongeveer €1 per nacht, met dezelfde volle accu om 07:15
+
 ## 0.2.57
 - Accublokken onder de grafiek konden niet worden aangeklikt. De lichte markering van het kwartier onder
   de muis lag over de blokken heen en ving de klik op. De klik wordt nu op de grafiek zelf afgehandeld,

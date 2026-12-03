@@ -882,3 +882,19 @@ def test_hold_block_explains_price_now_vs_later():
     assert h["paid_price"] is not None and h["paid_price"] < 0.85
     assert "al betaald" in h["why"] and "€0,850" in h["why"]
     assert by_hour(plan)[11].reasons["ess"].startswith("accu bewaren: huis")
+
+
+def test_margin_does_not_charge_early_when_battery_fills_before_the_low_point():
+    # Avond iets duurder (€0,50-0,52), nacht goedkoper (€0,45) en daarna een dure dag. De accu is
+    # om 01:00 al vol en zakt overdag toch onder de marge. Eerder bijladen voor de marge helpt dan
+    # niet (de accu loopt ertussen vol), het duwt alleen goedkope nachtstroom weg.
+    p = [0.52] * 2 + [0.50] + [0.45] * 5 + [0.85, 0.9, 0.95, 0.9, 0.85, 0.9, 0.95, 1.0, 0.95, 0.9, 0.85, 0.8] + [0.50] * 4
+    prices = hourly(at(20), p)
+    c = cfg(house_load_default_w=2000, battery_capacity_kwh=20, battery_margin_pct=10, victron_phases="1,2,3",
+            hold_enabled=True, battery_target_soc=100)
+    plan = make_plan(c, prices, State(soc=20, min_soc=5), at(20))
+    h = by_hour(plan)
+    assert all(h[k].grid_charge_kwh == 0 for k in (20, 21, 22))
+    assert max(s.soc for s in plan.slots) == 100.0
+    assert not any("marge" in s.reasons.get("ess", "") for s in plan.slots)
+    assert plan.summary["margin_charge_kwh"] == 0
