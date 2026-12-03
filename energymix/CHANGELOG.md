@@ -1,6 +1,6 @@
 # Changelog
 
-## Nog niet uitgebracht
+## 0.2.61
 - Dagkaartjes: het saldo staat nu als "te betalen" (positief als je betaalt) of "te ontvangen", en
   eronder "hierdoor is je verbruik X ct/kWh": te betalen gedeeld door wat huis en auto die dag gebruiken
   (ook de stroom die uit de accu of van de zon kwam). Zo zie je welke kWh-prijs je dankzij het
