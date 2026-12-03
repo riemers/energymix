@@ -153,6 +153,10 @@ export interface Exact {
   adopted?: boolean;
   mode?: string;
   kept_reason?: string;
+  reserve_pct?: number;
+  reserve_user_pct?: number;
+  reserve_best_pct?: number;
+  reserves?: { pct: number; gain_eur: number }[];
   plan_blocks?: ExactBlock[];
   exact_blocks?: ExactBlock[];
   export_kwh?: { plan: number; exact: number };

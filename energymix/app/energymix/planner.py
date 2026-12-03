@@ -996,7 +996,7 @@ def _blocks(plans: list[SlotPlan], kinds: list[str], kwh: list[float]) -> list[d
 
 def _exact_plan(cfg, plans, slots, state, eco, charge_cap, charge_w, export_cap, spill, max_e, e0, floor_e,
                 reserve_e, margin_e, eff_c, eff_d, eff_rt, terminal_value, cheap_limit, now, allow_hold, min_e,
-                gc, hold, ex, simulate, total, cur_total, tz):
+                gc, hold, ex, sim_at, total, cur_total, tz):
     """Rekent de accu exact door (optimizer.py) en vergelijkt dat met de stap-voor-stap planning.
 
     Geeft (info voor het dashboard, (gc, hold, ex) van de exacte planning of None). De exacte
@@ -1026,30 +1026,61 @@ def _exact_plan(cfg, plans, slots, state, eco, charge_cap, charge_w, export_cap,
     pricey = [plans[k].price for k in range(n) if rows[k].margin]
     margin_price = (sorted(pricey)[len(pricey) // 2] * eff_d
                     if pricey and cfg.grid_charge_enabled and margin_e > floor_e + EPS else 0.0)
-    t0 = _time.monotonic()
-    res = optimizer.solve(rows, e0, floor_e, reserve_e, margin_e, eff_c, eff_d, terminal_value,
-                          charge_hurdle=max(0.0, cfg.arbitrage_min_spread) * eff_c * eff_d,
-                          export_hurdle=max(0.0, cfg.export_min_spread), margin_price=margin_price)
-    ms = int((_time.monotonic() - t0) * 1000)
-    if res is None:
-        return {"ok": False, "solve_ms": ms}, None
+    cap = cfg.battery_capacity_kwh
 
-    # Terug naar de vorm van de planner, en met de simulatie narekenen
-    gc2, hold2, ex2 = [0.0] * n, [False] * n, [0.0] * n
-    for i in range(n):
-        g = res.g[i]
-        if g > 0.01 and g >= min_e[i] * 0.9:
-            gc2[i] = g
-        elif rows[i].need > EPS and allow_hold and res.d[i] < rows[i].need * 0.5:
-            hold2[i] = True
-        if res.x[i] > 0.01:
-            ex2[i] = res.x[i]
-    keep = gc[:], hold[:], ex[:]
-    gc[:], hold[:], ex[:] = gc2, hold2, ex2
-    sim = simulate()
-    exact_total = total(sim)
-    gc[:], hold[:], ex[:] = keep
-    plan_sim = simulate()
+    def run(r_e):
+        res = optimizer.solve(rows, e0, floor_e, r_e, margin_e, eff_c, eff_d, terminal_value,
+                              charge_hurdle=max(0.0, cfg.arbitrage_min_spread) * eff_c * eff_d,
+                              export_hurdle=max(0.0, cfg.export_min_spread), margin_price=margin_price)
+        if res is None:
+            return None
+        # Terug naar de vorm van de planner, en met de simulatie narekenen
+        gc2, hold2, ex2 = [0.0] * n, [False] * n, [0.0] * n
+        for i in range(n):
+            g = res.g[i]
+            if g > 0.01 and g >= min_e[i] * 0.9:
+                gc2[i] = g
+            elif rows[i].need > EPS and allow_hold and res.d[i] < rows[i].need * 0.5:
+                hold2[i] = True
+            if res.x[i] > 0.01:
+                ex2[i] = res.x[i]
+        keep = gc[:], hold[:], ex[:]
+        gc[:], hold[:], ex[:] = gc2, hold2, ex2
+        sim_ = sim_at(r_e)
+        gc[:], hold[:], ex[:] = keep
+        return gc2, hold2, ex2, sim_, total(sim_)
+
+    # Reserve: wat jij instelt, en (als terugleveren aan staat) ook een paar lagere standen tot
+    # minimum + marge. Lager kiezen alleen als dat per stap genoeg extra oplevert.
+    user_pct = cfg.battery_reserve_soc
+    low_pct = max(margin_e / cap * 100 if cap else 0.0, 5.0)
+    cands = [user_pct]
+    if cfg.export_enabled and any(r.export_cap > EPS for r in rows):
+        p = user_pct - 5
+        while p > low_pct + 0.5 and len(cands) < 4:
+            cands.append(p)
+            p -= 5
+        if user_pct - low_pct > 2.5 and len(cands) < 5:
+            cands.append(round(low_pct, 1))
+    t0 = _time.monotonic()
+    runs: dict = {}
+    for p in cands:
+        out = run(cap * p / 100)
+        if out is not None:
+            runs[p] = out
+        if p == user_pct and out is None:
+            break
+    ms = int((_time.monotonic() - t0) * 1000)
+    if user_pct not in runs:
+        return {"ok": False, "solve_ms": ms}, None, reserve_e
+    best = user_pct
+    min_gain = max(0.0, cfg.reserve_auto_min_gain_eur)
+    for p in cands[1:]:
+        if p in runs and runs[p][4] < runs[best][4] - min_gain:
+            best = p
+    chosen = best if cfg.reserve_mode == "auto" else user_pct
+    gc2, hold2, ex2, sim, exact_total = runs[chosen]
+    plan_sim = sim_at(reserve_e)
 
     def kinds(gcs, holds, sim_):
         out, kwh = [], []
@@ -1076,6 +1107,10 @@ def _exact_plan(cfg, plans, slots, state, eco, charge_cap, charge_w, export_cap,
     info = {
         "ok": True,
         "solve_ms": ms,
+        "reserve_pct": chosen,
+        "reserve_user_pct": user_pct,
+        "reserve_best_pct": best,
+        "reserves": [{"pct": p, "gain_eur": round(cur_total - runs[p][4], 2)} for p in cands if p in runs],
         "plan_eur": round(cur_total, 2),
         "exact_eur": round(exact_total, 2),
         "gain_eur": round(gain, 2),
@@ -1089,7 +1124,7 @@ def _exact_plan(cfg, plans, slots, state, eco, charge_cap, charge_w, export_cap,
         "charge_kwh": {"plan": round(sum(min(gc[i], plan_sim.imp[i]) for i in range(n)), 1),
                        "exact": round(sum(min(gc2[i], sim.imp[i]) for i in range(n)), 1)},
     }
-    return info, ((gc2, hold2, ex2) if gain > 0.05 else None)
+    return info, ((gc2, hold2, ex2) if gain > 0.05 else None), cap * chosen / 100
 
 
 def _plan_battery(cfg, tz, now, slots, plans: list[SlotPlan], state: State, fc: Forecast, season, car: CarPlan,
@@ -1725,15 +1760,24 @@ def _plan_battery(cfg, tz, now, slots, plans: list[SlotPlan], state: State, fc: 
     # eerlijk is. Bij planner_mode "exact" neemt hij die planning over als hij echt goedkoper is.
     exact_info = None
     if exact and cap and n:
-        exact_info, adopt = _exact_plan(cfg, plans, slots, state, eco, charge_cap, charge_w, export_cap, spill,
-                                        max_e, e0, floor_e, reserve_e, margin_e, eff_c, eff_d, eff_rt,
-                                        terminal_value, cheap_limit, now, allow_hold, min_e,
-                                        gc, hold, ex, simulate, total, cur_total, tz)
+        def sim_at(r_e: float) -> _Sim:
+            nonlocal reserve_e
+            keep_r, reserve_e = reserve_e, r_e
+            try:
+                return simulate()
+            finally:
+                reserve_e = keep_r
+
+        exact_info, adopt, adopt_reserve_e = _exact_plan(
+            cfg, plans, slots, state, eco, charge_cap, charge_w, export_cap, spill, max_e, e0, floor_e, reserve_e,
+            margin_e, eff_c, eff_d, eff_rt, terminal_value, cheap_limit, now, allow_hold, min_e,
+            gc, hold, ex, sim_at, total, cur_total, tz)
         # "Onder de vulprijs vol laden" is een eigen regel van je instellingen: dan blijft de gewone planning staan
         if adopt is not None and fill_kwh > EPS:
             exact_info["kept_reason"] = "cheap_fill"
         elif adopt is not None and cfg.planner_mode == "exact":
             gc[:], hold[:], ex[:] = adopt
+            reserve_e = adopt_reserve_e
             cur = simulate()
             cur_total = total(cur)
             exact_info["adopted"] = True

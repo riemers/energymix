@@ -11,6 +11,11 @@
 - Instellingen › Strategie › "Planning": op exact zetten en hij gebruikt de exacte planning, maar alleen
   als die na narekenen met dezelfde simulatie minstens €0,05 goedkoper is. De regel "onder de vulprijs
   vol laden" gaat altijd voor.
+- Reserve automatisch: de exacte berekening rekent naast jouw reserve ook een paar lagere standen door
+  (tot minimum + marge) en laat per stand zien wat het oplevert. Met "Reserve bij de exacte planning" op
+  automatisch kiest hij zelf een lagere reserve, maar alleen als dat minstens €0,25 extra oplevert
+  (instelbaar). Voorbeeld 4 december: 25% → 15% scheelt ±€1, daaronder nog maar een paar cent, dus 15%
+- De planning wordt nu in een aparte thread berekend, zodat de live-waarden blijven lopen
 - Nieuwe afhankelijkheid: highspy (de HiGHS-solver), een paar MB
 
 ## 0.2.58

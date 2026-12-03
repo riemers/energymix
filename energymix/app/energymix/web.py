@@ -62,6 +62,8 @@ EDITABLE = [
     ("cheap_fill_price", "Onder deze prijs meteen vol laden als de zon het niet vult (€/kWh, bv. 0,15; 0 = uit)", "number", "Strategie"),
     ("battery_end_value", "Accu-inhoud na de bekende prijzen waarderen", "select:careful,week", "Strategie"),
     ("planner_mode", "Planning: stap voor stap, of de exacte berekening gebruiken als die goedkoper uitkomt", "select:step,exact", "Strategie"),
+    ("reserve_mode", "Reserve bij de exacte planning: vast (wat je instelt) of automatisch lager als dat genoeg oplevert", "select:fixed,auto", "Strategie"),
+    ("reserve_auto_min_gain_eur", "Reserve automatisch: lager pas vanaf zoveel € extra winst (bv. 0,25)", "number", "Strategie"),
     ("week_value_margin_pct", "Bij \"zoals de afgelopen week\": zoveel % onder de weekprijs rekenen (onzekerheid, bv. 10)", "number", "Strategie"),
 ]
 

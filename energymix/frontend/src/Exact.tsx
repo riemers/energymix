@@ -63,6 +63,26 @@ export default function Exact({ plan, tz }: { plan: Plan; tz: string }) {
           <Delta label="van het net laden" a={x.charge_kwh.plan} b={x.charge_kwh.exact} color={BATT_COLOR.charge} />
         </div>
       )}
+      {x.reserves && x.reserves.length > 1 && (
+        <div className="mt-3">
+          <div className="mb-1 text-[11px] text-slate-500">
+            Reserve (terugleveren tot): wat de exacte planning oplevert t.o.v. de planning hierboven
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {x.reserves.map((r) => {
+              const chosen = r.pct === x.reserve_pct;
+              const best = r.pct === x.reserve_best_pct;
+              return (
+                <span key={r.pct}
+                  className={`rounded-md px-2 py-1 text-[11px] tabular-nums ${chosen ? "bg-amber-400/20 text-amber-200 ring-1 ring-amber-400/50" : "bg-white/[0.04] text-slate-400"}`}
+                  title={best && !chosen ? "zou gekozen worden met reserve automatisch" : undefined}>
+                  {Math.round(r.pct)}%{r.pct === x.reserve_user_pct ? " (ingesteld)" : ""} · {eur(r.gain_eur, 2)}{best && !chosen ? " ★" : ""}
+                </span>
+              );
+            })}
+          </div>
+        </div>
+      )}
       {!x.adopted && better && (
         <p className="mt-2 text-[11px] text-slate-500">
           Wil je dat hij deze gebruikt? Zet onder Instellingen › Strategie "Planning" op exact. Hij neemt hem dan alleen over

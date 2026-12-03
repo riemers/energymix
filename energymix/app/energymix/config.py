@@ -147,6 +147,10 @@ class Config:
     # Planner: "step" = stap voor stap (de vertrouwde planner), "exact" = het rekenmodel (optimizer.py)
     # mag de planning overnemen als dat na narekenen goedkoper is. Het rekenmodel rekent altijd mee.
     planner_mode: str = "step"
+    # Bij de exacte planning de reserve zelf kiezen (tot minimum + marge), maar alleen een lagere stand
+    # als dat minstens zoveel euro extra oplevert over de planning
+    reserve_mode: str = "fixed"  # fixed | auto
+    reserve_auto_min_gain_eur: float = 0.25
     season_mode: str = "auto"  # auto | day | night
 
     # Auto

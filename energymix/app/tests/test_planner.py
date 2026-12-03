@@ -911,12 +911,14 @@ DEC4 = [0.5269, 0.5768, 0.5415, 0.5264, 0.4949, 0.5153, 0.4865, 0.4804, 0.464, 0
         0.5096, 0.5012, 0.4745, 0.4864, 0.4603, 0.4563, 0.4466]
 
 
-def _dec4(mode):
+def _dec4(mode, **kw):
     start = datetime(2026, 12, 3, 21, 45, tzinfo=TZ)
     prices = build_slots((start + timedelta(minutes=15 * i), p, None) for i, p in enumerate(DEC4))
     c = cfg(house_load_default_w=1500, export_enabled=True, hold_enabled=True, battery_reserve_soc=15,
             battery_target_soc=100, battery_margin_pct=5, battery_nominal_voltage=52, victron_phases="1,2,3",
             export_max_w=9600, planner_mode=mode)
+    for k, v in kw.items():
+        setattr(c, k, v)
     return make_plan(c, prices, State(soc=20, min_soc=1), datetime(2026, 12, 3, 21, 47, tzinfo=TZ))
 
 
@@ -941,3 +943,17 @@ def test_exact_plan_is_used_when_chosen_and_cheaper():
     assert h["04 16:45"].export_kwh > 0.5
     assert "exacte berekening" in h["04 16:45"].reasons["setpoint"]
     assert min(s.soc for s in exact.slots) >= 1.0
+
+
+def test_exact_plan_picks_lower_reserve_only_when_it_pays():
+    # Reserve 25%: 15% levert duidelijk meer op (meer terugleveren in de dure middag), daaronder
+    # haast niets meer. Automatisch kiest hij 15%, niet het minimum.
+    plan = _dec4("exact", battery_reserve_soc=25, reserve_mode="auto")
+    x = plan.summary["exact"]
+    gains = {r["pct"]: r["gain_eur"] for r in x["reserves"]}
+    assert gains[15] > gains[25] + 0.5
+    assert x["reserve_pct"] == 15 and x["adopted"]
+    assert min(s.soc for s in plan.slots if s.export_kwh > 0.1) >= 14.5
+    # Vast: hij blijft op 25%, maar laat wel zien wat lager zou opleveren
+    fixed = _dec4("exact", battery_reserve_soc=25)
+    assert fixed.summary["exact"]["reserve_pct"] == 25 and fixed.summary["exact"]["reserve_best_pct"] == 15
