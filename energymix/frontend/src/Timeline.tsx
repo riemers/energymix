@@ -2,6 +2,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LEVELS, dayTime, eur, slotColor, time } from "./format";
 import { Battery, Car, Plug, Sun } from "./icons";
 import { SessionDetail, SessionSummary, hasDetails } from "./ChargeUse";
+import KwhChart, { batteryKwh } from "./KwhChart";
 import type { BatterySession, Plan, SlotPlan } from "./types";
 
 interface Props {
@@ -306,6 +307,8 @@ export default function Timeline({ plan, tz, cheap, fast, target, reserve }: Pro
         );
       })()}
       <Legend />
+      <KwhChart slots={slots} width={width} padL={PAD_L} padR={PAD_R} x={x} ticks={ticks} now={now} t0={t0} t1={t1}
+        hover={hover} onHover={setHover} />
     </div>
   );
 }
@@ -376,6 +379,7 @@ function Tooltip({ slot, tz, left, width, session, provisional, provIso }: {
           </span>
         )}
       </div>
+      <KwhLine slot={slot} />
       {chips.length > 0 && (
         <div className="mt-2 flex flex-wrap gap-1">
           {chips.map(([c, t]) => (
@@ -396,6 +400,23 @@ function Tooltip({ slot, tz, left, width, session, provisional, provIso }: {
           Voorlopig: {Date.parse(provIso) <= Date.now() + 60_000 ? "de prijzen van morgen zijn er nog niet" : `om ${time(provIso, tz)} komen de prijzen van de volgende dag`}, dan kan dit nog veranderen.
         </p>
       )}
+    </div>
+  );
+}
+
+function KwhLine({ slot }: { slot: SlotPlan }) {
+  const k = (v: number) => Math.abs(v).toFixed(2).replace(".", ",");
+  const b = batteryKwh(slot);
+  const parts: [string, string][] = [];
+  if (slot.import_kwh > 0.005) parts.push(["text-blue-300", `net in ${k(slot.import_kwh)}`]);
+  if (slot.export_kwh > 0.005) parts.push(["text-amber-300", `terug ${k(slot.export_kwh)}`]);
+  if (slot.car_kwh > 0.005) parts.push(["text-pink-300", `auto ${k(slot.car_kwh)}`]);
+  if (Math.abs(b) > 0.005) parts.push(["text-emerald-300", `accu ${b > 0 ? "laadt" : "levert"} ${k(b)}`]);
+  if (!parts.length) return null;
+  return (
+    <div className="mt-1 flex flex-wrap gap-x-3 text-[11px] text-slate-400">
+      {parts.map(([c, t]) => <span key={t} className={c}>{t}</span>)}
+      <span>kWh dit kwartier</span>
     </div>
   );
 }

@@ -312,6 +312,9 @@ export interface Today {
   battery_net: number;
   grid_in: number;
   grid_out: number;
+  /** Wat de afname vandaag tot nu toe kostte en de teruglevering opleverde (€) */
+  grid_in_eur?: number;
+  grid_out_eur?: number;
   samples: number;
 }
 

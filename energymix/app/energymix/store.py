@@ -390,11 +390,13 @@ class Store:
             "avg_w": round(sum(out.values()) / len(out)) if out else None,
         }
 
-    def today_totals(self, tz) -> dict:
-        """kWh van vandaag (lokale tijd) uit de metingen per minuut."""
+    def today_totals(self, tz, energy_tax: float = 0.0, export_total: bool = True) -> dict:
+        """kWh van vandaag (lokale tijd) uit de metingen per minuut, plus wat het net tot nu toe kostte
+        (afname x prijs) en opleverde (teruglevering x terugleverprijs)."""
         local_midnight = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0)
         rows = self.samples(local_midnight)
         tot = {k: 0.0 for k in ("house", "pv", "car", "battery_in", "battery_out", "grid_in", "grid_out")}
+        eur_in = eur_out = 0.0
         prev = None
         for r in rows:
             t = datetime.fromisoformat(r["ts"])
@@ -409,8 +411,15 @@ class Store:
                     tot["battery_in" if b > 0 else "battery_out"] += abs(b)
                     g = w("grid_w")
                     tot["grid_in" if g > 0 else "grid_out"] += abs(g)
+                    if r["price"] is not None:
+                        if g > 0:
+                            eur_in += g * r["price"]
+                        else:
+                            eur_out -= g * (r["price"] if export_total else r["price"] - energy_tax)
             prev = t
         out = {k: round(v, 1) for k, v in tot.items()}
+        out["grid_in_eur"] = round(eur_in, 2)
+        out["grid_out_eur"] = round(eur_out, 2)
         out["battery_net"] = round(tot["battery_in"] - tot["battery_out"], 1)
         out["since"] = local_midnight.isoformat()
         out["samples"] = len(rows)
