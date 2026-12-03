@@ -91,7 +91,7 @@ export default function DayMoney({ plan, today, tz }: { plan: Plan; today: Today
                 <div className="mt-1 flex items-baseline gap-1.5 rounded-lg bg-white/[0.04] px-2 py-1 text-[12px]"
                   title="Te betalen gedeeld door wat huis en auto die dag gebruiken (ook wat uit de accu of van de zon kwam)">
                   <span className="text-slate-400">hierdoor is je verbruik</span>
-                  <span className="font-semibold tabular-nums text-slate-100">{perKwh < 0 ? "−" : ""}{(Math.abs(perKwh) * 100).toFixed(1).replace(".", ",")} ct/kWh</span>
+                  <span className="font-semibold tabular-nums text-slate-100">{(Math.abs(perKwh) * 100).toFixed(1).replace(".", ",")} ct/kWh</span>
                   <span className="ml-auto text-[11px] tabular-nums text-slate-500">{k1(d.useKwh)} kWh huis + auto</span>
                 </div>
               )}
