@@ -350,7 +350,7 @@ def make_plan(
         alt = _plan_battery(cfg, tz, now, slots, alt_plans, state, fc, season, car, allow_hold=not cfg.hold_enabled,
                             past_median=past)
         summary = _plan_battery(cfg, tz, now, slots, plans, state, fc, season, car, allow_hold=cfg.hold_enabled,
-                                past_median=past)
+                                past_median=past, exact=True)
         on, off = (summary, alt) if cfg.hold_enabled else (alt, summary)
         on_plans = plans if cfg.hold_enabled else alt_plans
         summary["hold_value_eur"] = round(max(0.0, on.get("saving_eur", 0) - off.get("saving_eur", 0)), 2)
@@ -972,8 +972,128 @@ def next_day_solar_surplus(cfg, state: State, fc: Forecast, plan_end: datetime, 
     return max(0.0, solar - house_day)
 
 
+def _blocks(plans: list[SlotPlan], kinds: list[str], kwh: list[float]) -> list[dict]:
+    """Aaneengesloten kwartieren met dezelfde actie als blokken (laden / bewaren / terugleveren)."""
+    out: list[dict] = []
+    for i, k in enumerate(kinds):
+        if not k:
+            continue
+        if out and out[-1]["kind"] == k and out[-1]["_last"] == i - 1:
+            b = out[-1]
+            b["end"], b["_last"] = plans[i].end.isoformat(), i
+            b["kwh"] += kwh[i]
+            b["_eur"] += kwh[i] * (plans[i].sell_price if k == "export" else plans[i].price)
+        else:
+            out.append({"kind": k, "start": plans[i].start.isoformat(), "end": plans[i].end.isoformat(),
+                        "kwh": kwh[i], "_last": i,
+                        "_eur": kwh[i] * (plans[i].sell_price if k == "export" else plans[i].price)})
+    for b in out:
+        b["avg_price"] = round(b.pop("_eur") / b["kwh"], 4) if b["kwh"] > EPS else None
+        b["kwh"] = round(b["kwh"], 1)
+        b.pop("_last")
+    return out
+
+
+def _exact_plan(cfg, plans, slots, state, eco, charge_cap, charge_w, export_cap, spill, max_e, e0, floor_e,
+                reserve_e, margin_e, eff_c, eff_d, eff_rt, terminal_value, cheap_limit, now, allow_hold, min_e,
+                gc, hold, ex, simulate, total, cur_total, tz):
+    """Rekent de accu exact door (optimizer.py) en vergelijkt dat met de stap-voor-stap planning.
+
+    Geeft (info voor het dashboard, (gc, hold, ex) van de exacte planning of None). De exacte
+    planning wordt met dezelfde simulatie nagerekend; alleen als die echt goedkoper is komt er een
+    voorstel terug.
+    """
+    import time as _time
+
+    from . import optimizer
+
+    n = len(plans)
+    day_end = now + timedelta(hours=24)
+    rows = []
+    for i, sp in enumerate(plans):
+        h = _hours(sp)
+        pv_car = min(sp.pv_kwh, sp.car_kwh)
+        net = sp.pv_kwh - pv_car - sp.house_kwh - eco[i]
+        car_on = sp.car_kwh > EPS
+        rows.append(optimizer.Slot(
+            price=sp.price, sell=sp.sell_price, spill=spill[i],
+            need=max(0.0, -net), surplus=max(0.0, net), car_import=sp.car_kwh - pv_car,
+            charge_cap=charge_cap[i], solar_cap=charge_cap[i] if car_on else charge_w / 1000 * h,
+            export_cap=export_cap[i], max_e=max_e[i],
+            grid_ok=(cfg.grid_charge_enabled or sp.price < 0) and eco[i] <= EPS,
+            margin=(i > 0 and sp.start < day_end and sp.price > cheap_limit and sp.house_kwh > sp.pv_kwh + EPS),
+        ))
+    pricey = [plans[k].price for k in range(n) if rows[k].margin]
+    margin_price = (sorted(pricey)[len(pricey) // 2] * eff_d
+                    if pricey and cfg.grid_charge_enabled and margin_e > floor_e + EPS else 0.0)
+    t0 = _time.monotonic()
+    res = optimizer.solve(rows, e0, floor_e, reserve_e, margin_e, eff_c, eff_d, terminal_value,
+                          charge_hurdle=max(0.0, cfg.arbitrage_min_spread) * eff_c * eff_d,
+                          export_hurdle=max(0.0, cfg.export_min_spread), margin_price=margin_price)
+    ms = int((_time.monotonic() - t0) * 1000)
+    if res is None:
+        return {"ok": False, "solve_ms": ms}, None
+
+    # Terug naar de vorm van de planner, en met de simulatie narekenen
+    gc2, hold2, ex2 = [0.0] * n, [False] * n, [0.0] * n
+    for i in range(n):
+        g = res.g[i]
+        if g > 0.01 and g >= min_e[i] * 0.9:
+            gc2[i] = g
+        elif rows[i].need > EPS and allow_hold and res.d[i] < rows[i].need * 0.5:
+            hold2[i] = True
+        if res.x[i] > 0.01:
+            ex2[i] = res.x[i]
+    keep = gc[:], hold[:], ex[:]
+    gc[:], hold[:], ex[:] = gc2, hold2, ex2
+    sim = simulate()
+    exact_total = total(sim)
+    gc[:], hold[:], ex[:] = keep
+    plan_sim = simulate()
+
+    def kinds(gcs, holds, sim_):
+        out, kwh = [], []
+        for i in range(n):
+            if min(gcs[i], sim_.imp[i]) > 0.01:
+                out.append("charge")
+                kwh.append(min(gcs[i], sim_.imp[i]))
+            elif ex_cur[i] > 0.01 and sim_.exp[i] > 0.01:
+                out.append("export")
+                kwh.append(min(ex_cur[i], sim_.exp[i]))
+            elif holds[i]:
+                out.append("hold")
+                kwh.append(sim_.imp[i])
+            else:
+                out.append("")
+                kwh.append(0.0)
+        return out, kwh
+
+    ex_cur = ex2
+    k_exact, kwh_exact = kinds(gc2, hold2, sim)
+    ex_cur = ex
+    k_plan, kwh_plan = kinds(gc, hold, plan_sim)
+    gain = cur_total - exact_total
+    info = {
+        "ok": True,
+        "solve_ms": ms,
+        "plan_eur": round(cur_total, 2),
+        "exact_eur": round(exact_total, 2),
+        "gain_eur": round(gain, 2),
+        "adopted": False,
+        "mode": cfg.planner_mode,
+        "plan_blocks": _blocks(plans, k_plan, kwh_plan),
+        "exact_blocks": _blocks(plans, k_exact, kwh_exact),
+        "exact_soc": [round(e / cfg.battery_capacity_kwh * 100, 1) for e in sim.soc_e],
+        "export_kwh": {"plan": round(sum(plan_sim.exp[i] for i in range(n) if ex[i] > EPS), 1),
+                       "exact": round(sum(sim.exp[i] for i in range(n) if ex2[i] > EPS), 1)},
+        "charge_kwh": {"plan": round(sum(min(gc[i], plan_sim.imp[i]) for i in range(n)), 1),
+                       "exact": round(sum(min(gc2[i], sim.imp[i]) for i in range(n)), 1)},
+    }
+    return info, ((gc2, hold2, ex2) if gain > 0.05 else None)
+
+
 def _plan_battery(cfg, tz, now, slots, plans: list[SlotPlan], state: State, fc: Forecast, season, car: CarPlan,
-                  allow_hold: bool = True, past_median: float | None = None) -> dict:
+                  allow_hold: bool = True, past_median: float | None = None, exact: bool = False) -> dict:
     cap = cfg.battery_capacity_kwh
     eff_c = cfg.charge_efficiency if 0 < cfg.charge_efficiency <= 1 else 0.93
     eff_rt = cfg.roundtrip_efficiency if 0 < cfg.roundtrip_efficiency <= 1 else 0.85
@@ -1600,6 +1720,38 @@ def _plan_battery(cfg, tz, now, slots, plans: list[SlotPlan], state: State, fc: 
                 if not pricey:
                     break
 
+    # Exacte berekening: hetzelfde probleem in één rekenmodel (alle kwartieren tegelijk). De uitkomst
+    # wordt met dezelfde simulatie nagerekend als de stap-voor-stap planning, zodat de vergelijking
+    # eerlijk is. Bij planner_mode "exact" neemt hij die planning over als hij echt goedkoper is.
+    exact_info = None
+    if exact and cap and n:
+        exact_info, adopt = _exact_plan(cfg, plans, slots, state, eco, charge_cap, charge_w, export_cap, spill,
+                                        max_e, e0, floor_e, reserve_e, margin_e, eff_c, eff_d, eff_rt,
+                                        terminal_value, cheap_limit, now, allow_hold, min_e,
+                                        gc, hold, ex, simulate, total, cur_total, tz)
+        # "Onder de vulprijs vol laden" is een eigen regel van je instellingen: dan blijft de gewone planning staan
+        if adopt is not None and fill_kwh > EPS:
+            exact_info["kept_reason"] = "cheap_fill"
+        elif adopt is not None and cfg.planner_mode == "exact":
+            gc[:], hold[:], ex[:] = adopt
+            cur = simulate()
+            cur_total = total(cur)
+            exact_info["adopted"] = True
+            for k in range(n):
+                if gc[k] > EPS:
+                    charge_why[k] = (f"negatieve prijs €{plans[k].price:.4f}: accu laden" if plans[k].price < 0
+                                     else f"laden à €{plans[k].price:.3f} (exacte berekening)")
+                else:
+                    charge_why.pop(k, None)
+                if hold[k]:
+                    hold_why[k] = f"accu bewaren: huis nu van het net (€{plans[k].price:.3f}), exacte berekening"
+                else:
+                    hold_why.pop(k, None)
+                if ex[k] > EPS:
+                    export_why[k] = f"terugleveren à €{plans[k].sell_price:.3f} (exacte berekening)"
+                else:
+                    export_why.pop(k, None)
+
     # Passthrough: het huis direct van het net terwijl de accu zijn lading houdt (bewaren, of de
     # accu is vol in een laadkwartier). Wat levert dat op? Vergelijk met dezelfde planning waarin
     # de accu in die kwartieren gewoon het huis voedt: dan moet die stroom later (met verlies)
@@ -1811,6 +1963,7 @@ def _plan_battery(cfg, tz, now, slots, plans: list[SlotPlan], state: State, fc: 
             "cheap_fill_kwh": round(fill_kwh, 1),
             "cheap_fill_why": fill_note,
             "passthrough": passthrough,
+            "exact": exact_info,
             "end_value_eur_kwh": round(terminal_value, 4),
             "end_value_why": terminal_why,
             "house_kwh_24h": round(sum(p.house_kwh for p in plans if p.start < now + timedelta(hours=24)), 1),

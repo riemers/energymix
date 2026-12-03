@@ -162,7 +162,8 @@ function FieldRow({ f, value, onChange }: { f: SettingField; value: string | num
               {o === "total" ? "Totaalprijs (salderen)" : o === "energy" ? "Kale energieprijs"
                 : o === "excl" ? "Nee, alleen het huis" : o === "incl" ? "Ja, Energymix trekt de Zappi eraf"
                 : o === "measured" ? "Gemeten (uit laden en ontladen, anders het getal hierboven)" : o === "fixed" ? "Vast (het getal hierboven)"
-                : o === "careful" ? "Voorzichtig (alleen bekende prijzen)" : o === "week" ? "Zoals de afgelopen week (eerder vol laden)" : o}
+                : o === "careful" ? "Voorzichtig (alleen bekende prijzen)" : o === "week" ? "Zoals de afgelopen week (eerder vol laden)"
+                : o === "step" ? "Stap voor stap (vertrouwd)" : o === "exact" ? "Exact, als dat goedkoper is" : o}
             </option>
           ))}
         </select>

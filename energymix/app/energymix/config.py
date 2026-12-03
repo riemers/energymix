@@ -144,6 +144,9 @@ class Config:
     # gok (ze kunnen ook verder dalen, bv. in het weekend). Alleen bij een duidelijk goedkope periode vol laden.
     week_value_margin_pct: float = 10
     hold_enabled: bool = False  # accu bewaren (huis van net, accu sparen voor later)
+    # Planner: "step" = stap voor stap (de vertrouwde planner), "exact" = het rekenmodel (optimizer.py)
+    # mag de planning overnemen als dat na narekenen goedkoper is. Het rekenmodel rekent altijd mee.
+    planner_mode: str = "step"
     season_mode: str = "auto"  # auto | day | night
 
     # Auto

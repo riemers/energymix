@@ -136,6 +136,29 @@ export interface Passthrough {
   slots: PassthroughSlot[];
 }
 
+export interface ExactBlock {
+  kind: "charge" | "hold" | "export";
+  start: string;
+  end: string;
+  kwh: number;
+  avg_price: number | null;
+}
+
+export interface Exact {
+  ok: boolean;
+  solve_ms: number;
+  plan_eur?: number;
+  exact_eur?: number;
+  gain_eur?: number;
+  adopted?: boolean;
+  mode?: string;
+  kept_reason?: string;
+  plan_blocks?: ExactBlock[];
+  exact_blocks?: ExactBlock[];
+  export_kwh?: { plan: number; exact: number };
+  charge_kwh?: { plan: number; exact: number };
+}
+
 export interface Summary {
   cost_eur?: number;
   baseline_cost_eur?: number;
@@ -154,6 +177,7 @@ export interface Summary {
   hold_value_eur?: number;
   hold_windows?: { start: string; end: string }[];
   passthrough?: Passthrough;
+  exact?: Exact | null;
   provisional_from?: string | null;
   end_value_eur_kwh?: number;
   end_value_why?: string;
