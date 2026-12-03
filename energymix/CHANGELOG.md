@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.61
+- Dagkaartjes: het saldo staat nu als "te betalen" (positief als je betaalt) of "te ontvangen", en
+  eronder "hierdoor is je verbruik X ct/kWh": te betalen gedeeld door wat huis en auto die dag gebruiken
+  (ook de stroom die uit de accu of van de zon kwam). Zo zie je welke kWh-prijs je dankzij het
+  slimme laden, bewaren en terugleveren eigenlijk betaalt
+
 ## 0.2.60
 - Boven de planning staat per dag wat het net kost (afname x prijs) en wat terugleveren oplevert,
   met de kWh erbij en het saldo. Vandaag telt wat al gemeten is (volle kleur) plus de rest van de
