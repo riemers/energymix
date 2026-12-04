@@ -50,7 +50,10 @@ class Result:
 
 def solve(slots: list[Slot], e0: float, floor_e: float, reserve_e: float, margin_e: float,
           eff_c: float, eff_d: float, terminal_value: float, charge_hurdle: float = 0.0,
-          export_hurdle: float = 0.0, margin_price: float = 0.0, time_limit: float = 5.0) -> Result | None:
+          export_hurdle: float = 0.0, margin_price: float = 0.0, time_limit: float = 5.0,
+          spill_value: bool = False) -> Result | None:
+    """spill_value: zon die de accu in gaat kost wat hij teruggeleverd had opgebracht (sl.spill).
+    Voor de berekening achteraf, waar de zon vast staat en de vergelijking eerlijk moet zijn."""
     try:
         import highspy
     except Exception:  # noqa: BLE001  # pragma: no cover - zit in de image
@@ -79,7 +82,7 @@ def solve(slots: list[Slot], e0: float, floor_e: float, reserve_e: float, margin
         # rekenen"), anders gaat het model goedkoop van het net laden om de zon te kunnen verkopen.
         const += sl.price * (sl.need + sl.car_import)
         g.append(h.addVariable(0, sl.charge_cap if sl.grid_ok else 0, sl.price + (charge_hurdle if sl.price >= 0 else 0)))
-        s.append(h.addVariable(0, min(sl.surplus, sl.solar_cap), 0))
+        s.append(h.addVariable(0, min(sl.surplus, sl.solar_cap), sl.spill if spill_value else 0))
         d.append(h.addVariable(0, sl.need, -sl.price))
         x.append(h.addVariable(0, sl.export_cap, -(sl.sell - export_hurdle)))
         lo = min(floor_e, e0)
