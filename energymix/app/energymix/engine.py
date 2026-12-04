@@ -31,6 +31,7 @@ from .victron import Victron
 log = logging.getLogger(__name__)
 
 SAMPLE_SECONDS = 60
+ARCHIVE_SECONDS = 3600  # metingen per minuut → blijvend archief per kwartier
 # Live waarden voor het dashboard: HA en de Victron sturen hun metingen direct door,
 # dus de toestand vaker opnieuw opbouwen dan de regelaar (die blijft op regulator_seconds)
 LIVE_SECONDS = 2
@@ -69,6 +70,7 @@ class Engine:
         self._helpers_checked = False
         self._wake = asyncio.Event()
         self._last_sample = 0.0
+        self._last_archive = 0.0
         self.sources: dict[str, str] = {}
         self._soc_warned = False
         self.state_at: datetime | None = None
@@ -395,7 +397,7 @@ class Engine:
         if self.provisional_since and any(p.level == energyzero.PROVISIONAL for p in self.prices):
             self.story.append("De prijzen van morgen zijn nog voorlopig: beursprijs van EnergyZero plus de opslag van "
                               "Tibber. Zodra Tibber ze heeft, worden ze vervangen.")
-        self.store.save_plan(self.plan.to_dict(), asdict(self.state))
+        self.store.save_plan(self.plan.to_dict(), asdict(self.state), self.tz)
         if self.plan.now and self.ha.connected.is_set():
             dvcc = self.regulator.step(self.plan.now, self.state)
             await self.executor.apply(self.plan.now, self.master, dvcc, self._export_step())
@@ -433,6 +435,21 @@ class Engine:
                 battery_w=st.battery_w, house_w=st.house_w, zappi_w=st.zappi_w, price=cur.price if cur else None,
                 inverter_ac_w=self.victron.inverter_ac_w(), ac_to_inv_kwh=ac_in, inv_to_ac_kwh=ac_out,
             )
+        if now - self._last_archive >= ARCHIVE_SECONDS:
+            if not self._last_archive:
+                try:
+                    n = self.store.backfill_kept_plans(self.tz)
+                    if n:
+                        log.info("archief: %d dagplannen bewaard uit de laatste 30 dagen", n)
+                except Exception:  # noqa: BLE001
+                    log.exception("archief: dagplannen bewaren mislukt")
+            self._last_archive = now
+            try:
+                behind = self.store.archive()  # per keer hooguit een paar dagen, zodat de regeling niet stil staat
+                if behind:
+                    self._last_archive = now - ARCHIVE_SECONDS + SAMPLE_SECONDS  # nog niet bij: over een minuut verder
+            except Exception:  # noqa: BLE001
+                log.exception("archief bijwerken mislukt")
         if self.plan and self.plan.now:
             value, why = self.regulator.step(self.plan.now, self.state)
             if value is not None and value != self.executor._last_desired.get("dvcc"):

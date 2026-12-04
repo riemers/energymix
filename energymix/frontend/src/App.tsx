@@ -9,6 +9,7 @@ import { ICONS, Refresh } from "./icons";
 import Settings from "./Settings";
 import Stats from "./Stats";
 import Exact from "./Exact";
+import Hindsight from "./Hindsight";
 import Review from "./Review";
 import Sessions from "./Sessions";
 import Timeline from "./Timeline";
@@ -248,6 +249,8 @@ function Overview({ status, live, onStatus }: { status: Status; live: Live; onSt
       {plan && <Exact plan={plan} tz={tz} />}
 
       <Review tz={tz} />
+
+      <Hindsight tz={tz} />
 
       <div>
         <h2 className="mb-2 px-1 text-[13px] font-medium tracking-wide text-slate-400">Wat Energymix nu {status.shadow ? "zou doen" : "doet"}</h2>
