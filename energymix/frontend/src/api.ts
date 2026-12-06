@@ -1,4 +1,4 @@
-import type { Decision, EntityOption, Live, Review, Settings, Stats, Status } from "./types";
+import type { Decision, EntityOption, HindsightDay, HindsightList, Live, Review, Settings, Stats, Status } from "./types";
 
 // Relatieve paden: werkt zowel achter HA Ingress als rechtstreeks
 //
@@ -44,3 +44,5 @@ export const setHelper = (key: string, value: unknown) => post<Status>("api/help
 export const replan = () => post<Status>("api/replan");
 export const searchEntities = (q: string) => get<EntityOption[]>(`api/entities?q=${encodeURIComponent(q)}`);
 export const getReview = (day?: string) => get<Review>(`api/review${day ? `?day=${day}` : ""}`);
+export const getHindsight = (days = 365) => get<HindsightList>(`api/hindsight?days=${days}`);
+export const getHindsightDay = (day: string) => get<HindsightDay>(`api/hindsight?day=${day}`);

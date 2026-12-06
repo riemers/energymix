@@ -12,6 +12,18 @@
 - Dagkaartjes en terugblik rekenen teruggeleverde kWh met dezelfde terugleverprijs
 - Zomer na 2027: komt er morgen meer zon dan in de accu past, dan levert hij 's avonds bij de piek terug
   tot de reserve, zodat de zon de accu weer vult in plaats van voor ~€0,04 het net op te gaan (test erbij)
+## 0.2.62
+- Geschiedenis blijft nu bewaard. De metingen per minuut worden elk uur samengevat per kwartier (zon,
+  huis, auto, net in/uit, accu in/uit, accu-%, prijs) in een blijvend archief; pas daarna worden minuten
+  ouder dan 90 dagen opgeruimd. Van elke dag blijven twee plannen voor altijd bewaard (gecomprimeerd):
+  het eerste van de dag en het eerste met de prijzen van morgen. De terugblik werkt daardoor ook voor
+  dagen van maanden geleden. Bij de eerste start worden de plannen van de afgelopen 30 dagen meegenomen
+- Nieuw: kaart "Wat kon beter (achteraf)". Per dag rekent het exacte model met de échte prijzen, zon en
+  verbruik uit wat de accu had kunnen opleveren, naast wat hij echt opleverde. Bovenaan het totaal en
+  hoeveel daarvan op zonnige dagen zat; sorteren op datum, zonnigste of meeste gemist; per dag zon
+  echt/verwacht. Klik een dag voor de grafiek (accu echt tegenover achteraf het beste) en de momenten
+  waar het verschil zat (meer/minder laden, terugleveren, zon opslaan). Het is een bovengrens: het model
+  kent de zon en het verbruik precies, de planner moet het met een verwachting doen
 
 ## 0.2.61
 - Dagkaartjes: het saldo staat nu als "te betalen" (positief als je betaalt) of "te ontvangen", en
