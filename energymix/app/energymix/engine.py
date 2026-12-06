@@ -57,6 +57,8 @@ class Engine:
         self.prices_fetched = 0.0
         self.provisional_since: datetime | None = None  # sinds wanneer morgen voorlopig van EnergyZero komt
         self._ez_entry: str | None = None
+        self.price_markup: float | None = None  # geleerde Tibber-opslag boven de beursprijs (€/kWh)
+        self._markup_day: str | None = None
         self.plan: Plan | None = None
         self.state: State | None = None
         self.story: list[str] = []
@@ -283,6 +285,7 @@ class Engine:
         tibber = await fetch_prices(self.session, self.cfg.tibber_token, self.cfg.price_resolution)
         self.store.save_prices(tibber)
         self.prices = tibber
+        await self._learn_markup(tibber)
         if self._price_retry_seconds() is None:
             if self.provisional_since:
                 log.info("Tibber heeft de prijzen van morgen; voorlopige EnergyZero-prijzen vervangen")
@@ -300,10 +303,35 @@ class Engine:
                     log.info("Morgen voorlopig van EnergyZero (%d uur) tot Tibber ze heeft", len(extra))
                 self.prices = [*tibber, *extra]
 
+    async def _learn_markup(self, tibber: list[PriceSlot]) -> None:
+        """Eén keer per dag Tibber's opslag boven de beursprijs leren (energiebelasting + inkoopvergoeding).
+        Zonder salderen (vanaf 2027) is de terugleverprijs de beursprijs: afnameprijs min deze opslag."""
+        if self.base_cfg.price_markup_eur > 0:
+            return
+        day = datetime.now(self.tz).date().isoformat()
+        if self._markup_day == day:
+            return
+        self._markup_day = day
+        try:
+            spot = await self._energyzero_spot()
+        except Exception as e:  # noqa: BLE001
+            log.warning("EnergyZero (opslag leren): %s", e)
+            return
+        markup = energyzero.tibber_markup(tibber, spot) if spot else None
+        if markup is not None:
+            if self.price_markup is None or abs(markup - self.price_markup) > 0.001:
+                log.info("Tibber-opslag boven de beursprijs: €%.4f/kWh", markup)
+            self.price_markup = round(markup, 4)
+
     async def _energyzero_tomorrow(self, tibber: list[PriceSlot]) -> list[PriceSlot]:
         """Prijzen van morgen via de EnergyZero-integratie in HA, als die er is."""
+        spot = await self._energyzero_spot()
+        return energyzero.provisional_slots(tibber, spot) if spot else []
+
+    async def _energyzero_spot(self) -> dict:
+        """Kale beursprijzen (incl. btw) van vandaag en morgen via de EnergyZero-integratie in HA."""
         if not self.ha.connected.is_set():
-            return []
+            return {}
         if self._ez_entry is None:
             entries = await self.ha.command({"type": "config_entries/get", "domain": "energyzero"}) or []
             loaded = [e for e in entries if e.get("state") == "loaded"]
@@ -313,7 +341,7 @@ class Engine:
             else:
                 self._ez_entry = loaded[0]["entry_id"]
         if not self._ez_entry:
-            return []
+            return {}
         today = datetime.now(self.tz).replace(hour=0, minute=0, second=0, microsecond=0)
         resp = await self.ha.command({
             "type": "call_service", "domain": "energyzero", "service": "get_energy_prices",
@@ -324,7 +352,7 @@ class Engine:
             },
             "return_response": True,
         })
-        return energyzero.provisional_slots(tibber, energyzero.parse_response(resp))
+        return energyzero.parse_response(resp)
 
     # ------------------------------------------------------------ helpers
     async def _helpers(self) -> None:
@@ -355,6 +383,8 @@ class Engine:
         cap = self.measured_capacity(cfg)
         if cap:
             cfg = replace(cfg, battery_capacity_kwh=cap)
+        if cfg.price_markup_eur <= 0 and self.price_markup is not None:
+            cfg = replace(cfg, price_markup_eur=self.price_markup)
         return cfg
 
     def measured_capacity(self, cfg: Config) -> float | None:

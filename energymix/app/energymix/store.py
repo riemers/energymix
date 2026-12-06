@@ -218,7 +218,7 @@ class Store:
         return json.loads(row["plan"]) if row else None
 
     def day_review(self, tz, day, capacity_kwh: float, eff_d: float = 0.91, energy_tax: float = 0.0,
-                   export_total: bool = True) -> dict:
+                   export_total: bool = True, sell=None) -> dict:
         """Plan tegenover werkelijkheid voor één dag (lokale tijd), per kwartier.
 
         Werkelijk: accu-% en energie uit de metingen per minuut. Plan: het plan dat er bij het begin
@@ -236,8 +236,11 @@ class Store:
         ch_kwh = dis_kwh = ch_eur = dis_eur = 0.0
 
         def cost(g_kwh: float, price: float) -> float:
-            sell = price if export_total else price - energy_tax
-            return g_kwh * price if g_kwh > 0 else g_kwh * sell
+            if g_kwh > 0:
+                return g_kwh * price
+            if sell is not None:
+                return g_kwh * sell(start, price)
+            return g_kwh * (price if export_total else price - energy_tax)
 
         for r in rows:
             t = datetime.fromisoformat(r["ts"]).astimezone(tz)
@@ -390,7 +393,7 @@ class Store:
             "avg_w": round(sum(out.values()) / len(out)) if out else None,
         }
 
-    def today_totals(self, tz, energy_tax: float = 0.0, export_total: bool = True) -> dict:
+    def today_totals(self, tz, energy_tax: float = 0.0, export_total: bool = True, sell=None) -> dict:
         """kWh van vandaag (lokale tijd) uit de metingen per minuut, plus wat het net tot nu toe kostte
         (afname x prijs) en opleverde (teruglevering x terugleverprijs)."""
         local_midnight = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -415,7 +418,8 @@ class Store:
                         if g > 0:
                             eur_in += g * r["price"]
                         else:
-                            eur_out -= g * (r["price"] if export_total else r["price"] - energy_tax)
+                            eur_out -= g * (sell(t, r["price"]) if sell is not None
+                                            else r["price"] if export_total else r["price"] - energy_tax)
             prev = t
         out = {k: round(v, 1) for k, v in tot.items()}
         out["grid_in_eur"] = round(eur_in, 2)

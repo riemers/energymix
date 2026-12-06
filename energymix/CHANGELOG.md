@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.63
+- Einde salderen: vanaf 1 januari 2027 rekent de planner teruglevering tegen de kale beursprijs
+  (afnameprijs min energiebelasting en inkoopvergoeding), niet meer tegen de afnameprijs. Tot en met
+  2026 blijft het salderen. Zo laadt hij in 2027 niet meer goedkoop bij om met verlies terug te leveren:
+  bij nacht €0,40 en piek €0,85 levert terugleveren dan €0,71 op en is het niet meer de moeite; bij een
+  piek van €1,00 of hoger nog wel. Laden voor eigen gebruik verandert niet
+- Instellingen › Net › "Terugleverprijs": standaard Automatisch (salderen t/m 2026, daarna beursprijs),
+  of vast Totaalprijs / Kale beursprijs. De opslag op de beursprijs leert hij uit EnergyZero (of vul hem
+  zelf in), en er is een veld voor terugleverkosten per kWh (Tibber: 0)
+- Dagkaartjes en terugblik rekenen teruggeleverde kWh met dezelfde terugleverprijs
+
 ## 0.2.61
 - Dagkaartjes: het saldo staat nu als "te betalen" (positief als je betaalt) of "te ontvangen", en
   eronder "hierdoor is je verbruik X ct/kWh": te betalen gedeeld door wat huis en auto die dag gebruiken
