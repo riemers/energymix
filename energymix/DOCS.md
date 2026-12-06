@@ -121,6 +121,17 @@ worden ze warm. Wat het huis gebruikt gaat daarvan af. Tijdens het terugleveren 
 `regulator_seconds` bij op wat de Multi's werkelijk leveren, ook per fase. "Max terugleveren aan het
 net" is een losse extra grens (0 = geen).
 
+**Terugleverprijs en het einde van salderen.** Tot en met 2026 wordt teruglevering gesaldeerd: een
+teruggeleverde kWh levert hetzelfde op als een afgenomen kWh kost (inclusief energiebelasting). Vanaf
+1 januari 2027 is salderen voorbij en krijg je alleen de kale beursprijs (incl. btw), zonder
+energiebelasting en inkoopvergoeding. Bij afname betaal je die wel gewoon. Met "Terugleverprijs" op
+*Automatisch* (standaard) rekent de planner tot 2027 met salderen en daarna met
+afnameprijs min de opslag. Die opslag (energiebelasting + inkoopvergoeding incl. btw, ongeveer €0,136
+in 2026) leert hij elke dag uit de EnergyZero-integratie; zonder die integratie, of als je zelf een
+bedrag invult, geldt dat bedrag. Rekent je leverancier terugleverkosten, vul die dan in bij
+"Terugleverkosten per kWh" (Tibber: geen). Laden voor eigen gebruik verandert niet; inkopen om terug te
+verkopen loont daarna alleen nog bij een grote piek.
+
 **Bewaren (schakelaar, standaard uit).** In een goedkoop uur kan het voordeliger zijn om het huis van het net te laten draaien
 en de accu te sparen voor de dure avond (vooral in de winter, als de nacht goedkoop is). Energymix
 zet de accu dan op "keep batteries charged" met laadstroom 0: niet laden, niet ontladen.

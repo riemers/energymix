@@ -19,6 +19,9 @@ from typing import Any
 OPTIONS_PATH = Path(os.environ.get("ENERGYMIX_OPTIONS", "/data/options.json"))
 SETTINGS_PATH = Path(os.environ.get("ENERGYMIX_SETTINGS", "/data/settings.json"))
 
+DEFAULT_PRICE_MARKUP = 0.136  # €/kWh, Tibber 2026: energiebelasting + inkoopvergoeding incl. btw
+SALDEREN_END = "2027-01-01"  # vanaf deze dag geen salderen meer (export_price auto_2027)
+
 SECRET_KEYS = {"tibber_token", "ha_token", "mqtt_password", "mqtt_username", "ha_url"}
 
 
@@ -134,7 +137,14 @@ class Config:
     force_fast_price: float = 0.15
     arbitrage_min_spread: float = 0.03  # €/kWh winst na verliezen om van het net te laden (eigen gebruik)
     export_min_spread: float = 0.15  # €/kWh winst na verliezen om terug te leveren
-    export_price: str = "total"  # total (salderen) of energy (alleen kale prijs)
+    # Terugleverprijs: total (salderen: hetzelfde als de afnameprijs), energy (Tibber `energy`),
+    # spot (kale beursprijs incl. btw, zonder energiebelasting en inkoopvergoeding) of
+    # auto_2027 (t/m 2026 salderen, vanaf 1 januari 2027 de kale beursprijs)
+    export_price: str = "auto_2027"
+    # Opslag van Tibber boven de kale beursprijs (energiebelasting + inkoopvergoeding, incl. btw).
+    # 0 = leren uit EnergyZero (als die integratie er is), anders DEFAULT_PRICE_MARKUP
+    price_markup_eur: float = 0.0
+    export_fee_eur: float = 0.0  # gaat per teruggeleverde kWh van de beursprijs af (terugleverkosten)
     energy_tax_eur: float = 0.11  # belasting+btw per kWh, als Tibber geen kale prijs geeft
     export_enabled: bool = False
     grid_charge_enabled: bool = True

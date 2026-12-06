@@ -159,7 +159,9 @@ function FieldRow({ f, value, onChange }: { f: SettingField; value: string | num
           className="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-sm outline-none focus:border-emerald-400/50">
           {f.kind.slice(7).split(",").map((o) => (
             <option key={o} value={o} className="bg-ink-900">
-              {o === "total" ? "Totaalprijs (salderen)" : o === "energy" ? "Kale energieprijs"
+              {o === "auto_2027" ? "Automatisch: salderen t/m 2026, vanaf 2027 de kale beursprijs"
+                : o === "total" ? "Totaalprijs (salderen)" : o === "spot" ? "Kale beursprijs (geen salderen)"
+                : o === "energy" ? "Tibber energieprijs (oud)"
                 : o === "excl" ? "Nee, alleen het huis" : o === "incl" ? "Ja, Energymix trekt de Zappi eraf"
                 : o === "measured" ? "Gemeten (uit laden en ontladen, anders het getal hierboven)" : o === "fixed" ? "Vast (het getal hierboven)"
                 : o === "careful" ? "Voorzichtig (alleen bekende prijzen)" : o === "week" ? "Zoals de afgelopen week (eerder vol laden)"

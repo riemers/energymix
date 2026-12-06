@@ -20,11 +20,12 @@ from datetime import date, datetime, timedelta, timezone
 
 from . import optimizer
 from .phases import export_grid_cap_w, inverter_limit_w
+from .planner import sell_price_at
 from .store import QUARTER
 
 log = logging.getLogger(__name__)
 
-HINDSIGHT_VERSION = 1
+HINDSIGHT_VERSION = 2  # 2: terugleverprijs zonder salderen vanaf 2027
 MIN_MINUTES = 20 * 60  # minder gemeten: geen eerlijke vergelijking
 EPS = 1e-6
 HINT_MIN_KWH = 0.3
@@ -40,7 +41,7 @@ def params_key(cfg, floor_pct: float) -> str:
     eff_c, eff_d = _effs(cfg)
     p = [HINDSIGHT_VERSION, cfg.battery_capacity_kwh, eff_c, eff_d, cfg.dvcc_max_charge_current,
          cfg.battery_nominal_voltage, cfg.export_enabled, cfg.grid_charge_enabled, cfg.export_price,
-         cfg.energy_tax_eur, cfg.battery_target_soc, round(floor_pct, 1), export_grid_cap_w(cfg), inverter_limit_w(cfg)]
+         cfg.energy_tax_eur, round(cfg.price_markup_eur, 2), cfg.export_fee_eur, cfg.battery_target_soc, round(floor_pct, 1), export_grid_cap_w(cfg), inverter_limit_w(cfg)]
     return hashlib.sha1(json.dumps(p, default=str).encode()).hexdigest()[:12]
 
 
@@ -72,8 +73,10 @@ def _segments(rows: list[tuple[int, float, float]], tz, starts: list[datetime]) 
 def day_hindsight(store, cfg, tz, day: date, floor_pct: float, detail: bool = False) -> dict:
     cap = cfg.battery_capacity_kwh
     eff_c, eff_d = _effs(cfg)
-    export_total = cfg.export_price != "energy"
-    review = store.day_review(tz, day, cap, eff_d, cfg.energy_tax_eur, export_total)
+    def sell_at(t, p):  # zoals de dagkaartjes: "energy" = afnameprijs min de ingestelde belasting
+        return sell_price_at(cfg, t, p, p - cfg.energy_tax_eur)
+
+    review = store.day_review(tz, day, cap, eff_d, sell=sell_at)
     m = review["money"]
     start = datetime(day.year, day.month, day.day, tzinfo=tz)
     end = start + timedelta(days=1)
@@ -99,7 +102,6 @@ def day_hindsight(store, cfg, tz, day: date, floor_pct: float, detail: bool = Fa
         starts.append(t.astimezone(tz))
         t += QUARTER
     last_price = m["median_price"]
-    sell_of = (lambda p: p) if export_total else (lambda p: p - cfg.energy_tax_eur)  # noqa: E731
     charge_w = cfg.dvcc_max_charge_current * cfg.battery_nominal_voltage * eff_c
     inv_w, grid_cap_w = inverter_limit_w(cfg), export_grid_cap_w(cfg)
     socs_min = [b["soc_min"] for b in qd.values() if b.get("soc_min") is not None]
@@ -114,7 +116,7 @@ def day_hindsight(store, cfg, tz, day: date, floor_pct: float, detail: bool = Fa
         price = b.get("price")
         price = last_price if price is None else price
         last_price = price
-        sell = sell_of(price)
+        sell = sell_at(k, price)
         pv, house, car = (b.get("pv_kwh") or 0), (b.get("house_kwh") or 0), (b.get("car_kwh") or 0)
         pv_house = min(pv, house)
         need = house - pv_house

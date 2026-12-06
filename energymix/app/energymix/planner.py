@@ -26,7 +26,7 @@ from datetime import datetime, time, timedelta
 from statistics import mean
 from zoneinfo import ZoneInfo
 
-from .config import Config
+from .config import DEFAULT_PRICE_MARKUP, SALDEREN_END, Config
 from .phases import (
     battery_ac_limit_w,
     expected_others_a,
@@ -255,10 +255,30 @@ def _hours(s) -> float:
     return (s.end - s.start).total_seconds() / 3600
 
 
+def export_mode(cfg: Config, start: datetime) -> str:
+    """Welke terugleverprijs geldt op dit moment: total, energy of spot."""
+    mode = cfg.export_price
+    if mode == "auto_2027":
+        local = start.astimezone(ZoneInfo(cfg.timezone)).date()
+        return "total" if local.isoformat() < SALDEREN_END else "spot"
+    return mode if mode in ("total", "energy", "spot") else "total"
+
+
+def sell_price_at(cfg: Config, start: datetime, price: float, energy: float | None = None) -> float:
+    """Wat een teruggeleverde kWh oplevert. Salderen: de afnameprijs. Zonder salderen (vanaf 2027):
+    de kale beursprijs = afnameprijs min Tibber's opslag (energiebelasting + inkoopvergoeding),
+    min eventuele terugleverkosten."""
+    mode = export_mode(cfg, start)
+    if mode == "energy":
+        return energy if energy is not None else price
+    if mode == "spot":
+        markup = cfg.price_markup_eur if cfg.price_markup_eur > 0 else DEFAULT_PRICE_MARKUP
+        return round(price - markup - cfg.export_fee_eur, 5)
+    return price
+
+
 def sell_price(cfg: Config, s: PriceSlot) -> float:
-    if cfg.export_price == "energy" and s.energy is not None:
-        return s.energy
-    return s.price
+    return sell_price_at(cfg, s.start, s.price, s.energy)
 
 
 def next_time(now: datetime, tz: ZoneInfo, hhmm: str) -> datetime:

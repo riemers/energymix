@@ -12,6 +12,7 @@ from aiohttp import web
 from . import helpers
 from .discovery import suggest
 from .engine import Engine
+from .planner import sell_price_at
 
 STATIC = Path(__file__).parent / "static"
 
@@ -43,7 +44,9 @@ EDITABLE = [
     ("zappi_phases", "Zappi fases (1 of 3)", "number", "Auto"),
     ("export_max_w", "Max terugleveren aan het net (W, 0 = alleen de grens van de Multi's)", "number", "Net"),
     ("inverter_load_pct", "Multi's bij terugleveren max belasten (% van continu vermogen, huis telt mee; bv. 80)", "number", "Accu"),
-    ("export_price", "Terugleverprijs", "select:total,energy", "Net"),
+    ("export_price", "Terugleverprijs", "select:auto_2027,total,spot,energy", "Net"),
+    ("price_markup_eur", "Opslag op de beursprijs: energiebelasting + inkoopvergoeding incl. btw (€/kWh, 0 = leren uit EnergyZero)", "number", "Net"),
+    ("export_fee_eur", "Terugleverkosten per kWh (€/kWh, gaat van de beursprijs af; Tibber: 0)", "number", "Net"),
     ("zappi_power_entity", "Zappi vermogen", "entity", "Auto"),
     ("zappi_mode_entity", "Zappi modus", "entity", "Auto"),
     ("zappi_status_entity", "Zappi status", "entity", "Auto"),
@@ -106,6 +109,12 @@ def victron_spec(model: str, units: int) -> dict:
             "max_eff": sp["max_eff"], "zero_load_w": p0, "standby_w": p0 * units, "curve": out}
 
 
+def _sell(cfg):
+    """Terugleverprijs voor gemeten teruglevering (de metingen kennen geen kale prijs, dus voor
+    "energy" de afnameprijs min de ingestelde belasting, zoals voorheen)."""
+    return lambda t, p: sell_price_at(cfg, t, p, p - cfg.energy_tax_eur)
+
+
 def entity_age(st: dict | None) -> float | None:
     """Seconden sinds de entity voor het laatst is bijgewerkt."""
     ts = (st or {}).get("last_updated") or (st or {}).get("last_changed")
@@ -146,7 +155,7 @@ def create_app(engine: Engine) -> web.Application:
             "plan": engine.plan.to_dict() if engine.plan else None,
             "actions": [a.to_dict() for a in engine.executor.last_actions],
             "live": engine.live(),
-            "today": engine.store.today_totals(engine.tz, cfg.energy_tax_eur, cfg.export_price != "energy"),
+            "today": engine.store.today_totals(engine.tz, sell=_sell(cfg)),
         }
 
     def helper_body() -> list[dict]:
@@ -199,8 +208,7 @@ def create_app(engine: Engine) -> web.Application:
             return web.json_response({"error": "day moet JJJJ-MM-DD zijn"}, status=400)
         eff_c = cfg.charge_efficiency if 0 < cfg.charge_efficiency <= 1 else 0.93
         eff_d = min(1.0, (cfg.roundtrip_efficiency if 0 < cfg.roundtrip_efficiency <= 1 else 0.85) / eff_c)
-        body = engine.store.day_review(engine.tz, day, cfg.battery_capacity_kwh, eff_d, cfg.energy_tax_eur,
-                                       cfg.export_price != "energy")
+        body = engine.store.day_review(engine.tz, day, cfg.battery_capacity_kwh, eff_d, sell=_sell(cfg))
         body["today"] = today.isoformat()
         return web.json_response(body)
 

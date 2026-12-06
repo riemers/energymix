@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.63
+- Einde salderen: vanaf 1 januari 2027 rekent de planner teruglevering tegen de kale beursprijs
+  (afnameprijs min energiebelasting en inkoopvergoeding), niet meer tegen de afnameprijs. Tot en met
+  2026 blijft het salderen. Zo laadt hij in 2027 niet meer goedkoop bij om met verlies terug te leveren:
+  bij nacht €0,40 en piek €0,85 levert terugleveren dan €0,71 op en is het niet meer de moeite; bij een
+  piek van €1,00 of hoger nog wel. Laden voor eigen gebruik verandert niet
+- Instellingen › Net › "Terugleverprijs": standaard Automatisch (salderen t/m 2026, daarna beursprijs),
+  of vast Totaalprijs / Kale beursprijs. De opslag op de beursprijs leert hij uit EnergyZero (of vul hem
+  zelf in), en er is een veld voor terugleverkosten per kWh (Tibber: 0)
+- Dagkaartjes en terugblik rekenen teruggeleverde kWh met dezelfde terugleverprijs
+- Zomer na 2027: komt er morgen meer zon dan in de accu past, dan levert hij 's avonds bij de piek terug
+  tot de reserve, zodat de zon de accu weer vult in plaats van voor ~€0,04 het net op te gaan (test erbij)
 ## 0.2.62
 - Geschiedenis blijft nu bewaard. De metingen per minuut worden elk uur samengevat per kwartier (zon,
   huis, auto, net in/uit, accu in/uit, accu-%, prijs) in een blijvend archief; pas daarna worden minuten
