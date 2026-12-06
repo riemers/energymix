@@ -79,3 +79,24 @@ def test_own_use_charging_unchanged_after_2027():
     plan = make_plan(c, build_slots((d + timedelta(hours=i), x, None) for i, x in enumerate(p)),
                      State(soc=20), d + timedelta(minutes=30))
     assert plan.summary["grid_charge_kwh"] > 0
+
+
+def test_summer_2027_empties_battery_at_evening_peak_before_sunny_day():
+    # Juni 2027, accu 90%, morgen veel zon (meer dan in de accu past). Midden op de dag levert
+    # teruggeleverde zon maar ~€0,04 op; dus 's avonds bij de piek (€0,26-0,28 kaal) leegleveren tot de
+    # reserve, zodat de zon morgen de accu weer vult in plaats van voor bijna niets het net op te gaan.
+    import math
+
+    from energymix.planner import Forecast
+
+    d = datetime(2027, 6, 14, tzinfo=TZ)
+    hp = [0.25] * 6 + [0.30, 0.33, 0.28, 0.22] + [0.18] * 6 + [0.25, 0.32, 0.40, 0.42, 0.40, 0.33, 0.28, 0.26]
+    slots = build_slots((d + timedelta(hours=i), x, None) for i, x in enumerate(hp + hp))
+    pv = {d + timedelta(hours=i): 8.0 * math.sin(math.pi * (i % 24 - 6) / 14)
+          for i in range(48) if 6 <= i % 24 <= 20}
+    c = cfg(export_enabled=True, hold_enabled=True, battery_reserve_soc=25, victron_phases="1,2,3",
+            house_load_default_w=600, battery_capacity_kwh=47)
+    plan = make_plan(c, slots, State(soc=90, min_soc=5), d.replace(hour=17, minute=5), Forecast(pv_kwh=pv))
+    evening = [s for s in plan.slots if s.start.astimezone(TZ).day == 14 and 18 <= s.start.astimezone(TZ).hour <= 20]
+    assert all((s.setpoint_w or 0) < 0 for s in evening)
+    assert plan.summary["grid_charge_kwh"] == 0

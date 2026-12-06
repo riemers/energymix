@@ -10,6 +10,8 @@
   of vast Totaalprijs / Kale beursprijs. De opslag op de beursprijs leert hij uit EnergyZero (of vul hem
   zelf in), en er is een veld voor terugleverkosten per kWh (Tibber: 0)
 - Dagkaartjes en terugblik rekenen teruggeleverde kWh met dezelfde terugleverprijs
+- Zomer na 2027: komt er morgen meer zon dan in de accu past, dan levert hij 's avonds bij de piek terug
+  tot de reserve, zodat de zon de accu weer vult in plaats van voor ~€0,04 het net op te gaan (test erbij)
 
 ## 0.2.61
 - Dagkaartjes: het saldo staat nu als "te betalen" (positief als je betaalt) of "te ontvangen", en
