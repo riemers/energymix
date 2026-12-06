@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime, timedelta, timezone
+import zlib
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from statistics import median
 
@@ -22,7 +23,74 @@ CREATE TABLE IF NOT EXISTS car_learned (name TEXT PRIMARY KEY, data TEXT, update
 CREATE TABLE IF NOT EXISTS samples (
     ts TEXT PRIMARY KEY, soc REAL, pv_w REAL, grid_w REAL, battery_w REAL, house_w REAL, zappi_w REAL, price REAL
 );
+-- Blijvend archief: metingen per kwartier (de minuten worden na SAMPLE_KEEP_DAYS opgeruimd)
+CREATE TABLE IF NOT EXISTS quarters (
+    ts TEXT PRIMARY KEY, minutes INTEGER, soc REAL, soc_first REAL, soc_last REAL, soc_min REAL, soc_max REAL,
+    pv_kwh REAL, house_kwh REAL, car_kwh REAL, grid_in_kwh REAL, grid_out_kwh REAL,
+    batt_in_kwh REAL, batt_out_kwh REAL, nob_in_kwh REAL, nob_out_kwh REAL, price REAL
+);
+-- Blijvend: per dag het plan van het begin van de dag en het eerste plan met de prijzen van morgen
+CREATE TABLE IF NOT EXISTS plans_kept (ts TEXT PRIMARY KEY, day TEXT, kind TEXT, plan BLOB);
+CREATE INDEX IF NOT EXISTS plans_kept_day ON plans_kept (day);
+-- Achteraf-berekening per dag (cache, opnieuw als HINDSIGHT_VERSION verandert)
+CREATE TABLE IF NOT EXISTS day_hindsight (day TEXT PRIMARY KEY, version INTEGER, data TEXT, updated TEXT);
 """
+QUARTER_COLS = ["minutes", "soc", "soc_first", "soc_last", "soc_min", "soc_max", "pv_kwh", "house_kwh", "car_kwh",
+                "grid_in_kwh", "grid_out_kwh", "batt_in_kwh", "batt_out_kwh", "nob_in_kwh", "nob_out_kwh", "price"]
+SAMPLE_KEEP_DAYS = 90  # minuten; daarna alleen nog de kwartieren
+PLAN_KEEP_DAYS = 30  # alle plannen; daarna alleen de bewaarde dagplannen
+QUARTER = timedelta(minutes=15)
+
+
+def quarter_start(t: datetime) -> datetime:
+    """Begin van het kwartier (UTC; in NL vallen lokale kwartieren daar precies op)."""
+    t = t.astimezone(timezone.utc)
+    return t.replace(minute=t.minute - t.minute % 15, second=0, microsecond=0)
+
+
+def aggregate_quarters(rows, since: datetime | None = None) -> dict[datetime, dict]:
+    """Metingen per minuut → per kwartier (kWh, gemiddeld/eerste/laatste accu-%, prijs).
+
+    Energie van een interval telt bij het kwartier van de meting aan het eind ervan (zoals de
+    terugblik altijd deed). "nob" = wat het net zonder accu had gedaan (net − accu), per minuut
+    gesplitst in afname en teruglevering, zodat kosten per kwartier exact na te rekenen zijn.
+    """
+    out: dict[datetime, dict] = {}
+    prev = None
+    for r in rows:
+        t = datetime.fromisoformat(r["ts"])
+        k = quarter_start(t)
+        if since is None or k >= since:
+            b = out.get(k)
+            if b is None:
+                b = out[k] = {c: 0.0 for c in QUARTER_COLS}
+                b.update(minutes=0, soc=None, soc_first=None, soc_last=None, soc_min=None, soc_max=None, price=None,
+                         _socs=[])
+            if r["soc"] is not None:
+                b["_socs"].append(r["soc"])
+            if r["price"] is not None:
+                b["price"] = r["price"]
+            if prev is not None:
+                dt_h = (t - prev).total_seconds() / 3600
+                if 0 < dt_h <= 15 / 60:
+                    b["minutes"] += dt_h * 60  # gemeten tijd (gaten tellen niet)
+                    w = lambda c: (r[c] or 0) * dt_h / 1000  # noqa: E731
+                    g, bt = w("grid_w"), w("battery_w")  # + = afname / laden
+                    b["pv_kwh"] += max(0.0, w("pv_w"))
+                    b["house_kwh"] += max(0.0, w("house_w"))
+                    b["car_kwh"] += max(0.0, w("zappi_w"))
+                    b["grid_in_kwh" if g > 0 else "grid_out_kwh"] += abs(g)
+                    b["batt_in_kwh" if bt > 0 else "batt_out_kwh"] += abs(bt)
+                    nob = g - bt
+                    b["nob_in_kwh" if nob > 0 else "nob_out_kwh"] += abs(nob)
+        prev = t
+    for b in out.values():
+        b["minutes"] = round(b["minutes"], 1)
+        socs = b.pop("_socs")
+        if socs:
+            b.update(soc=round(sum(socs) / len(socs), 2), soc_first=socs[0], soc_last=socs[-1],
+                     soc_min=min(socs), soc_max=max(socs))
+    return out
 # Later toegevoegde kolommen (bestaande databases krijgen ze erbij)
 SAMPLE_EXTRA = {"inverter_ac_w": "REAL", "ac_to_inv_kwh": "REAL", "inv_to_ac_kwh": "REAL"}
 SAMPLE_COLS = ["soc", "pv_w", "grid_w", "battery_w", "house_w", "zappi_w", "price", *SAMPLE_EXTRA]
@@ -201,21 +269,119 @@ class Store:
         return out
 
     # ------------------------------------------------------------- plannen
-    def save_plan(self, plan: dict, state: dict) -> None:
+    def save_plan(self, plan: dict, state: dict, tz=None) -> None:
         self.db.execute("INSERT OR REPLACE INTO plans VALUES (?,?,?)", (plan["created_at"], json.dumps(plan), json.dumps(state)))
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+        if tz is not None:
+            self.keep_plan(plan, tz)
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=PLAN_KEEP_DAYS)).isoformat()
         self.db.execute("DELETE FROM plans WHERE ts < ?", (cutoff,))
         self.db.commit()
 
+    def keep_plan(self, plan: dict, tz) -> None:
+        """Bewaar per lokale dag twee plannen voor altijd (gecomprimeerd): het eerste van de dag
+        ("day", de verwachting bij het begin) en het eerste waarin de prijzen van morgen zitten
+        ("prices", meestal rond 13:30)."""
+        created = datetime.fromisoformat(plan["created_at"]).astimezone(tz)
+        day = created.date().isoformat()
+        have = {r["kind"] for r in self.db.execute("SELECT kind FROM plans_kept WHERE day = ?", (day,))}
+        slots = plan.get("slots") or []
+        kinds = []
+        if "day" not in have:
+            kinds.append("day")
+        if "prices" not in have and slots:
+            next_midnight = datetime.combine(created.date() + timedelta(days=1), datetime.min.time(), tzinfo=tz)
+            if datetime.fromisoformat(slots[-1]["end"]) >= next_midnight + timedelta(hours=20):
+                kinds.append("prices")
+        if not kinds:
+            return
+        blob = zlib.compress(json.dumps(plan, separators=(",", ":")).encode(), 6)
+        # Eén plan kan beide zijn; de sleutel is de tijd, dus dan één rij met het "zwaarste" soort
+        self.db.execute("INSERT OR REPLACE INTO plans_kept VALUES (?,?,?,?)",
+                        (plan["created_at"], day, kinds[-1], blob))
+        if len(kinds) == 2:  # markeer de dag ook als "day", zonder het plan dubbel op te slaan
+            self.db.execute("INSERT OR IGNORE INTO plans_kept VALUES (?,?,?,?)",
+                            (plan["created_at"] + "#day", day, "day", None))
+
+    def backfill_kept_plans(self, tz) -> int:
+        """Eenmalig: uit de nog aanwezige plannen (≤ 30 dagen) de dagplannen bewaren."""
+        n = 0
+        for r in self.db.execute("SELECT ts, plan FROM plans ORDER BY ts").fetchall():
+            before = self.db.total_changes
+            self.keep_plan(json.loads(r["plan"]), tz)
+            n += self.db.total_changes > before
+        self.db.commit()
+        return n
+
+    def _kept_plan(self, ts: str) -> dict | None:
+        row = self.db.execute("SELECT plan FROM plans_kept WHERE ts = ?", (ts,)).fetchone()
+        return json.loads(zlib.decompress(row["plan"])) if row and row["plan"] else None
+
     def plan_before(self, t: datetime) -> dict | None:
-        """Het laatst gemaakte plan op of vóór t (anders het eerste erna, als de add-on toen uit stond)."""
-        rows = [(datetime.fromisoformat(r["ts"]), r["ts"]) for r in self.db.execute("SELECT ts FROM plans")]
+        """Het laatst gemaakte plan op of vóór t (anders het eerste erna, als de add-on toen uit stond).
+
+        Kijkt ook in de bewaarde dagplannen, zodat oudere dagen ook een plan hebben."""
+        rows = [(datetime.fromisoformat(r["ts"]), r["ts"], "plans") for r in self.db.execute("SELECT ts FROM plans")]
+        rows += [(datetime.fromisoformat(r["ts"]), r["ts"], "kept")
+                 for r in self.db.execute("SELECT ts FROM plans_kept WHERE plan IS NOT NULL")]
         if not rows:
             return None
         before = [r for r in rows if r[0] <= t]
-        pick = max(before)[1] if before else min(rows)[1]
-        row = self.db.execute("SELECT plan FROM plans WHERE ts = ?", (pick,)).fetchone()
+        _, ts, src = max(before) if before else min(rows)
+        if src == "kept":
+            return self._kept_plan(ts)
+        row = self.db.execute("SELECT plan FROM plans WHERE ts = ?", (ts,)).fetchone()
         return json.loads(row["plan"]) if row else None
+
+    # ------------------------------------------------------------- archief per kwartier
+    def archive(self, now: datetime | None = None, max_days: float = 2.0) -> bool:
+        """Zet afgeronde kwartieren in het blijvende archief en ruimt daarna oude minuten op.
+
+        Begint een uur vóór het laatst gearchiveerde kwartier (late metingen, herstart) en doet per
+        keer hooguit max_days. Geeft True als er nog meer te doen is."""
+        now = now or datetime.now(timezone.utc)
+        last = self.db.execute("SELECT max(ts) AS m FROM quarters").fetchone()["m"]
+        # Vanaf de eerste meting na het laatst gearchiveerde kwartier (over een gat heen, als de
+        # add-on uit stond), en een uur ervoor nog eens (late metingen, herstart)
+        after = datetime.fromisoformat(last) + QUARTER if last else datetime.min.replace(tzinfo=timezone.utc)
+        first = self.db.execute("SELECT min(ts) AS m FROM samples WHERE ts >= ?", (after.isoformat(),)).fetchone()["m"]
+        if not first:
+            self._prune_samples(min(now - timedelta(days=SAMPLE_KEEP_DAYS), after))
+            return False
+        since = quarter_start(datetime.fromisoformat(first))
+        if last:
+            since -= timedelta(hours=1)
+        done = quarter_start(now)
+        upto = min(done, since + timedelta(days=max_days))
+        rows = self.db.execute("SELECT * FROM samples WHERE ts >= ? AND ts < ? ORDER BY ts",
+                               ((since - QUARTER).isoformat(), upto.isoformat())).fetchall()
+        qs = {k: b for k, b in aggregate_quarters(rows, since).items() if k < upto}
+        self.db.executemany(
+            f"INSERT OR REPLACE INTO quarters (ts, {', '.join(QUARTER_COLS)}) VALUES (?, {', '.join('?' * len(QUARTER_COLS))})",
+            [(k.isoformat(), *(b[c] for c in QUARTER_COLS)) for k, b in qs.items()],
+        )
+        # Minuten pas weg als hun kwartier in het archief staat
+        self._prune_samples(min(now - timedelta(days=SAMPLE_KEEP_DAYS), upto - QUARTER))
+        if upto < done:
+            nxt = self.db.execute("SELECT min(ts) AS m FROM samples WHERE ts >= ?", (upto.isoformat(),)).fetchone()["m"]
+            return nxt is not None and datetime.fromisoformat(nxt) < done
+        return False
+
+    def _prune_samples(self, cutoff: datetime) -> None:
+        self.db.execute("DELETE FROM samples WHERE ts < ?", (cutoff.isoformat(),))
+        self.db.commit()
+
+    def quarter_data(self, start: datetime, end: datetime) -> dict[datetime, dict]:
+        """Kwartieren tussen start en end: uit de minuten waar die er nog zijn, anders uit het archief."""
+        rows = [r for r in self.samples(start - QUARTER) if datetime.fromisoformat(r["ts"]) < end]
+        s0 = quarter_start(start)
+        live = aggregate_quarters(rows, s0)
+        out = {k: b for k, b in live.items() if k < end}
+        for r in self.db.execute("SELECT * FROM quarters WHERE ts >= ? AND ts < ? ORDER BY ts",
+                                 (s0.isoformat(), end.astimezone(timezone.utc).isoformat())):
+            k = datetime.fromisoformat(r["ts"])
+            if k not in out:
+                out[k] = {c: r[c] for c in QUARTER_COLS}
+        return dict(sorted(out.items()))
 
     def day_review(self, tz, day, capacity_kwh: float, eff_d: float = 0.91, energy_tax: float = 0.0,
                    export_total: bool = True) -> dict:
@@ -228,46 +394,34 @@ class Store:
         """
         start = datetime(day.year, day.month, day.day, tzinfo=tz)
         end = start + timedelta(days=1)
-        rows = [r for r in self.samples(start) if datetime.fromisoformat(r["ts"]) < end]
-        q = timedelta(minutes=15)
+        q = QUARTER
+        qd = {k.astimezone(tz): b for k, b in self.quarter_data(start, end).items() if k >= start}
         buckets: dict[datetime, dict] = {}
-        prev = None
         cost_with = cost_without = 0.0
         ch_kwh = dis_kwh = ch_eur = dis_eur = 0.0
-
-        def cost(g_kwh: float, price: float) -> float:
-            sell = price if export_total else price - energy_tax
-            return g_kwh * price if g_kwh > 0 else g_kwh * sell
-
-        for r in rows:
-            t = datetime.fromisoformat(r["ts"]).astimezone(tz)
-            k = start + ((t - start) // q) * q
-            b = buckets.setdefault(k, {"soc": [], "grid": 0.0, "batt": 0.0, "price": r["price"]})
-            if r["soc"] is not None:
-                b["soc"].append(r["soc"])
-            if r["price"] is not None:
-                b["price"] = r["price"]
-            if prev is not None:
-                dt_h = (t - prev).total_seconds() / 3600
-                if 0 < dt_h <= 15 / 60 and r["price"] is not None:
-                    g = (r["grid_w"] or 0) * dt_h / 1000
-                    bt = (r["battery_w"] or 0) * dt_h / 1000  # + = laden
-                    b["grid"] += g
-                    b["batt"] += bt
-                    cost_with += cost(g, r["price"])
-                    cost_without += cost(g - bt, r["price"])
-                    if bt > 0:
-                        ch_kwh += bt
-                        ch_eur += bt * r["price"]
-                    else:
-                        dis_kwh -= bt
-                        dis_eur -= bt * r["price"]
-            prev = t
-        socs = [x for b in buckets.values() for x in b["soc"]]
+        sell_of = (lambda p: p) if export_total else (lambda p: p - energy_tax)  # noqa: E731
+        minutes = 0
+        socs_first = socs_last = None
+        for k, b in qd.items():
+            minutes += b["minutes"] or 0
+            price = b["price"]
+            buckets[k] = {"soc": b["soc"], "grid": (b["grid_in_kwh"] or 0) - (b["grid_out_kwh"] or 0),
+                          "batt": (b["batt_in_kwh"] or 0) - (b["batt_out_kwh"] or 0), "price": price}
+            if b["soc_first"] is not None:
+                if socs_first is None:
+                    socs_first = b["soc_first"]
+                socs_last = b["soc_last"]
+            if price is None:
+                continue
+            cost_with += (b["grid_in_kwh"] or 0) * price - (b["grid_out_kwh"] or 0) * sell_of(price)
+            cost_without += (b["nob_in_kwh"] or 0) * price - (b["nob_out_kwh"] or 0) * sell_of(price)
+            ch_kwh += b["batt_in_kwh"] or 0
+            ch_eur += (b["batt_in_kwh"] or 0) * price
+            dis_kwh += b["batt_out_kwh"] or 0
+            dis_eur += (b["batt_out_kwh"] or 0) * price
         prices = sorted(b["price"] for b in buckets.values() if b["price"] is not None)
         med = prices[len(prices) // 2] if prices else None
-        soc_start = socs[0] if socs else None
-        soc_end = socs[-1] if socs else None
+        soc_start, soc_end = socs_first, socs_last
         stored_eur = ((soc_end - soc_start) / 100 * capacity_kwh * med * eff_d
                       if soc_start is not None and soc_end is not None and med is not None else 0.0)
 
@@ -295,7 +449,7 @@ class Store:
                 "start": t.isoformat(),
                 "end": (t + q).isoformat(),
                 "price": (b["price"] if b and b["price"] is not None else (p or {}).get("price")),
-                "soc": round(sum(b["soc"]) / len(b["soc"]), 1) if b and b["soc"] else None,
+                "soc": round(b["soc"], 1) if b and b["soc"] is not None else None,
                 "grid_kwh": round(b["grid"], 3) if b else None,
                 "battery_kwh": round(b["batt"], 3) if b else None,
                 "plan_soc": p.get("soc") if p else None,
@@ -306,7 +460,7 @@ class Store:
             "day": day.isoformat(),
             "slots": slots,
             "plan": plan_info,
-            "measured_minutes": len(rows),
+            "measured_minutes": round(minutes),
             "money": {
                 "cost_with_eur": round(cost_with, 2),
                 "cost_without_eur": round(cost_without, 2),
@@ -322,6 +476,22 @@ class Store:
                 "median_price": med,
             },
         }
+
+    # ------------------------------------------------------------- achteraf
+    def first_measured_day(self, tz) -> date | None:
+        a = self.db.execute("SELECT min(ts) AS m FROM quarters").fetchone()["m"]
+        b = self.db.execute("SELECT min(ts) AS m FROM samples").fetchone()["m"]
+        ts = [datetime.fromisoformat(x) for x in (a, b) if x]
+        return min(ts).astimezone(tz).date() if ts else None
+
+    def get_hindsight(self, day: str) -> dict | None:
+        row = self.db.execute("SELECT data FROM day_hindsight WHERE day = ?", (day,)).fetchone()
+        return json.loads(row["data"]) if row else None
+
+    def save_hindsight(self, day: str, version: int, data: dict) -> None:
+        self.db.execute("INSERT OR REPLACE INTO day_hindsight VALUES (?,?,?,?)",
+                        (day, version, json.dumps(data), datetime.now(timezone.utc).isoformat()))
+        self.db.commit()
 
     # ------------------------------------------------------------- beslissingen
     def log_decision(self, component: str, value, previous, reason: str, executed: bool) -> None:
@@ -342,9 +512,7 @@ class Store:
             f"INSERT OR REPLACE INTO samples (ts, {', '.join(cols)}) VALUES (?, {', '.join('?' * len(cols))})",
             (ts.astimezone(timezone.utc).isoformat(), *(values.get(c) for c in cols)),
         )
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat()
-        self.db.execute("DELETE FROM samples WHERE ts < ?", (cutoff,))
-        self.db.commit()
+        self.db.commit()  # opruimen gebeurt in archive(), pas nadat de kwartieren bewaard zijn
 
     def samples(self, since: datetime) -> list[sqlite3.Row]:
         return list(self.db.execute("SELECT * FROM samples WHERE ts >= ? ORDER BY ts", (since.astimezone(timezone.utc).isoformat(),)))

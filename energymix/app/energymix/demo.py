@@ -146,13 +146,14 @@ async def main() -> None:
         # Wat historie zodat statistiek en seizoenpatroon iets laten zien
         if not store.samples(datetime.now(tz) - timedelta(days=1)):
             now = datetime.now(tz)
-            for m in range(0, 7 * 24 * 60, 10):
+            for m in range(0, 30 * 24 * 60, 10):
                 t = now - timedelta(minutes=m)
                 h = t.hour + t.minute / 60
+                sun = 0.15 + 0.85 * ((t.toordinal() * 7) % 10) / 10  # elke dag andere zon
                 soc = 55 + 30 * math.sin((h - 10) / 24 * 2 * math.pi) - (t.day % 3) * 5
                 bw = 3000 * math.cos((h - 10) / 24 * 2 * math.pi)
                 price = 0.26 + 0.10 * math.sin((h - 15) / 24 * 2 * math.pi) + (0.42 if 18 <= h < 19 else 0)
-                store.add_sample(t, soc=soc, pv_w=max(0, 5000 * math.sin((h - 7) / 12 * math.pi)),
+                store.add_sample(t, soc=soc, pv_w=max(0, 5000 * sun * math.sin((h - 7) / 12 * math.pi)),
                                  grid_w=-3000 if 18 <= h < 19 else 900 if h < 7 else 200, price=round(price, 4),
                                  battery_w=bw, house_w=500 + 400 * (17 <= h <= 22), zappi_w=0,
                                  inverter_ac_w=(bw / 0.93 if bw > 0 else bw * 0.92) + 40 + 30 * math.sin(t.day))

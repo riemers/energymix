@@ -204,6 +204,28 @@ def create_app(engine: Engine) -> web.Application:
         body["today"] = today.isoformat()
         return web.json_response(body)
 
+    async def hindsight(req: web.Request) -> web.Response:
+        from .hindsight import day_hindsight, history
+        from .planner import floor_pct
+
+        cfg = engine.cfg
+        floor = floor_pct(cfg, engine.state)
+        today = datetime.now(engine.tz).date()
+        if "day" in req.query:
+            try:
+                day = date.fromisoformat(req.query["day"])
+            except ValueError:
+                return web.json_response({"error": "day moet JJJJ-MM-DD zijn"}, status=400)
+            body = day_hindsight(engine.store, cfg, engine.tz, day, floor, detail=True)
+            body["today"] = today.isoformat()
+            return web.json_response(body)
+        try:
+            n = max(1, min(730, int(req.query.get("days", 365))))
+        except ValueError:
+            n = 365
+        days, pending = history(engine.store, cfg, engine.tz, floor, n, today, max_new=20)
+        return web.json_response({"today": today.isoformat(), "days": days, "pending": pending})
+
     async def replan(_req: web.Request) -> web.Response:
         await engine.refresh_prices(force=True)
         await engine.cycle()
@@ -300,6 +322,7 @@ def create_app(engine: Engine) -> web.Application:
     app.router.add_get("/api/decisions", decisions)
     app.router.add_get("/api/stats", stats)
     app.router.add_get("/api/review", review)
+    app.router.add_get("/api/hindsight", hindsight)
     app.router.add_post("/api/replan", replan)
     app.router.add_get("/api/settings", get_settings)
     app.router.add_post("/api/settings", post_settings)

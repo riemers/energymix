@@ -469,3 +469,40 @@ export interface Review {
     median_price: number | null;
   };
 }
+
+export type HindsightHintKind =
+  | "more_grid_charge" | "less_grid_charge" | "more_export" | "less_export" | "more_solar_in" | "less_solar_in";
+
+export interface HindsightHint {
+  kind: HindsightHintKind;
+  start: string;
+  end: string;
+  kwh: number;
+  avg_price: number;
+}
+
+export interface HindsightDay {
+  day: string;
+  ok: boolean;
+  reason?: string;
+  measured_minutes: number;
+  pv_kwh: number;
+  pv_forecast_kwh: number | null;
+  house_kwh: number;
+  car_kwh: number;
+  price_min?: number;
+  price_max?: number;
+  price_avg?: number;
+  actual?: { total_eur: number; grid_charge_kwh: number; solar_in_kwh: number; export_kwh: number; soc_start: number; soc_end: number };
+  best?: { total_eur: number; grid_charge_kwh: number; solar_in_kwh: number; export_kwh: number; soc_end: number };
+  missed_eur?: number;
+  hints?: HindsightHint[];
+  slots?: { start: string; price: number; soc: number | null; best_soc: number; batt_kwh: number; best_batt_kwh: number; pv_kwh: number; use_kwh: number }[];
+  today?: string;
+}
+
+export interface HindsightList {
+  today: string;
+  days: HindsightDay[];
+  pending: number;
+}
