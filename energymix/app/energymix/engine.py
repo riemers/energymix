@@ -670,6 +670,7 @@ class Engine:
             "regulator": reg,
             "export_regulator": self.export_regulator.to_dict(),
             "victron_overrides": self.executor.overrides[-5:],
+            "zappi_stuck": self.executor.zappi_stuck,
             "victron_ess": self.victron.setting("ess"),
             "battery": self.battery_live(st),
         }

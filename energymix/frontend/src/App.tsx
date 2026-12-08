@@ -187,6 +187,22 @@ function Overrides({ live, tz }: { live: Live; tz?: string }) {
   );
 }
 
+/** De Zappi neemt de opdracht niet aan (bv. offline bij myenergi): de auto laadt dan niet volgens plan. */
+function ZappiStuck({ live, tz }: { live: Live; tz?: string }) {
+  const z = live.zappi_stuck;
+  if (!z) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-t border-white/5 pt-2 text-xs text-slate-400">
+      <Badge tone="red">Zappi reageert niet</Badge>
+      <span>
+        Sinds {time(new Date(z.since * 1000).toISOString(), tz)} {z.count}× op {z.desired} gezet, maar hij blijft
+        op {z.shown} staan. Waarschijnlijk offline bij myenergi: de auto laadt dan niet volgens plan.
+        Kijk in de myenergi-app of herstart de Zappi.
+      </span>
+    </div>
+  );
+}
+
 function Overview({ status, live, onStatus }: { status: Status; live: Live; onStatus: (s: Status) => void }) {
   const tz = status.timezone;
   const plan = status.plan;
@@ -213,6 +229,7 @@ function Overview({ status, live, onStatus }: { status: Status; live: Live; onSt
               </div>
             )}
             <Overrides live={live} tz={tz} />
+            <ZappiStuck live={live} tz={tz} />
           </div>
         </Card>
 

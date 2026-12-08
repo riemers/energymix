@@ -238,6 +238,7 @@ export interface Live {
   victron_connected: boolean;
   victron_ess?: number | null;
   victron_overrides?: { ts: number; component: string; found: number; desired: number | string }[];
+  zappi_stuck?: { since: number; desired: string; shown: string; count: number } | null;
   battery?: {
     capacity_kwh: number;
     capacity_source: "gemeten" | "ingesteld";
