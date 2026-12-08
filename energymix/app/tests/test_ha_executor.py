@@ -266,3 +266,52 @@ def test_live_refresh_follows_ha_without_regulator(tmp_path):
     e.refresh_live()
     assert e.live()["pv_w"] == 3400
     assert e.executor._last_desired.get("dvcc") is None  # niets aangestuurd
+
+
+async def test_zappi_that_ignores_commands_is_reported(tmp_path, monkeypatch):
+    """7-8 dec 2026: myenergi stond stil, HA sprong na elke opdracht terug en de auto laadde niet."""
+    from energymix import executor as ex_mod
+
+    class FakeHA:
+        def __init__(self):
+            self.states = {"select.zappi": {"state": "Fast"}}  # stilstaande waarde uit myenergi
+            self.calls, self.commands = [], []
+
+        def state(self, e):
+            return self.states.get(e, {}).get("state", "")
+
+        async def call_service(self, *a):
+            self.calls.append(a)
+
+        async def command(self, payload):
+            self.commands.append(payload)
+
+    clock = [1000.0]
+    monkeypatch.setattr(ex_mod.time, "time", lambda: clock[0])
+    ha = FakeHA()
+    cfg = Config(zappi_mode_entity="select.zappi", control=Control(zappi=True))
+    ex = Executor(cfg, ha, None, Store(tmp_path / "t.db"))
+    for i in range(ex_mod.ZAPPI_STUCK_WRITES - 1):
+        await ex.apply(slot(zappi_mode="Eco+"))
+        clock[0] += 60
+    assert ex.zappi_stuck is None and not ha.commands
+    await ex.apply(slot(zappi_mode="Eco+"))
+    assert ex.zappi_stuck["desired"] == "Eco+" and ex.zappi_stuck["shown"] == "Fast"
+    assert ha.commands[-1]["service"] == "create"
+
+    # Nacht: plan wil Fast en de stilstaande waarde is toevallig Fast: niets nieuws, melding blijft
+    clock[0] += 60
+    await ex.apply(slot(zappi_mode="Fast"))
+    assert ex.zappi_stuck is not None
+
+    # Zappi weer online: geschreven stand blijft staan na de volgende poll -> melding weg
+    clock[0] += 60
+    await ex.apply(slot(zappi_mode="Eco+"))
+    ha.states["select.zappi"]["state"] = "Eco+"
+    clock[0] += 30
+    await ex.apply(slot(zappi_mode="Eco+"))
+    assert ex.zappi_stuck is not None  # te kort na schrijven om het te weten
+    clock[0] += 90
+    await ex.apply(slot(zappi_mode="Eco+"))
+    assert ex.zappi_stuck is None
+    assert ha.commands[-1]["service"] == "dismiss"

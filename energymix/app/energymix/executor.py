@@ -26,6 +26,13 @@ OVERRIDE_PREFIX = "teruggezet, Victron stond op "
 # (accu op minimum-SoC) en 12 (bijladen vanaf minimum) en weer terug. Dat zijn dus geen
 # afwijkingen van wat wij schreven: voor ons zijn 10, 11 en 12 hetzelfde.
 ESS_SAME = ({10, 11, 12},)
+# Zo vaak achter elkaar dezelfde Zappi-stand schrijven zonder dat hij blijft staan: dan komt de
+# opdracht niet aan. Zo ging het op 7-8 december 2026: de myenergi-gegevens in HA stonden al sinds
+# 00:15 stil, HA sprong na elke opdracht binnen een minuut terug naar de oude stand en de auto laadde
+# 's nachts niet, zonder dat iemand het zag.
+ZAPPI_STUCK_WRITES = 5
+ZAPPI_NOTIFY_ID = "energymix_zappi_reageert_niet"
+ZAPPI_SETTLE_SECONDS = 90  # HA toont na schrijven meteen de nieuwe stand; pas na de volgende myenergi-poll weten we het
 
 
 @dataclass
@@ -49,6 +56,8 @@ class Executor:
         self._last_written: dict[str, tuple[object, float]] = {}
         self.last_actions: list[Action] = []
         self.overrides: list[dict] = []  # keren dat iets anders onze Victron-instelling veranderde
+        self._zappi_streak: dict = {"desired": None, "count": 0, "since": 0.0}
+        self.zappi_stuck: dict | None = None  # Zappi neemt opdrachten niet aan (zie ZAPPI_STUCK_WRITES)
 
     def live(self, component: str, master: bool = True) -> bool:
         return master and getattr(self.cfg.control, component, False)
@@ -152,6 +161,53 @@ class Executor:
             done.append(a)
         return done
 
+    async def _zappi_written(self, desired: object, shown: object) -> None:
+        """Telt hoe vaak we dezelfde stand schrijven zonder dat hij blijft staan."""
+        st = self._zappi_streak
+        if st["desired"] != desired:
+            self._zappi_streak = st = {"desired": desired, "count": 0, "since": time.time()}
+        st["count"] += 1
+        st["at"] = time.time()
+        if st["count"] < ZAPPI_STUCK_WRITES:
+            return
+        first = self.zappi_stuck is None
+        self.zappi_stuck = {"since": st["since"], "desired": desired, "shown": shown, "count": st["count"]}
+        if first:
+            log.warning("Zappi neemt de opdracht niet aan: %s keer %s gezet, HA blijft %s zeggen. "
+                        "Staat de Zappi offline bij myenergi?", st["count"], desired, shown)
+            await self._notify(
+                "Energymix: Zappi reageert niet",
+                f"Energymix zet de Zappi al {st['count']} keer op {desired}, maar Home Assistant springt steeds "
+                f"terug naar {shown}. Waarschijnlijk is de Zappi offline bij myenergi (de gegevens in HA staan "
+                "stil). De auto laadt dan niet volgens plan. Kijk in de myenergi-app of de Zappi online is, "
+                "of herstart de Zappi/hub.")
+
+    async def _zappi_held(self, desired: object) -> None:
+        """De Zappi staat al goed. Alleen als dat de stand is die wij schreven, is hij weer bereikbaar.
+
+        Stond de oude (stilstaande) waarde toevallig al goed, dan weten we niets nieuws.
+        """
+        st = self._zappi_streak
+        if st["desired"] != desired or not st["count"] or time.time() - st.get("at", 0) < ZAPPI_SETTLE_SECONDS:
+            return
+        self._zappi_streak = {"desired": None, "count": 0, "since": 0.0}
+        if self.zappi_stuck is not None:
+            log.info("Zappi neemt opdrachten weer aan (%s blijft staan)", desired)
+            self.zappi_stuck = None
+            await self._notify(None, None)
+
+    async def _notify(self, title: str | None, message: str | None) -> None:
+        try:
+            if title is None:
+                await self.ha.command({"type": "call_service", "domain": "persistent_notification",
+                                       "service": "dismiss", "service_data": {"notification_id": ZAPPI_NOTIFY_ID}})
+            else:
+                await self.ha.command({"type": "call_service", "domain": "persistent_notification",
+                                       "service": "create", "service_data": {
+                                           "notification_id": ZAPPI_NOTIFY_ID, "title": title, "message": message}})
+        except Exception as e:  # noqa: BLE001
+            log.warning("HA-melding Zappi mislukt: %s", e)
+
     def _written(self, kind: str):
         v = self._last_written.get(kind)
         return v[0] if v else None
@@ -183,8 +239,10 @@ class Executor:
             return True
         if a.component == "zappi":
             if a.actual == a.desired:
+                await self._zappi_held(a.desired)
                 return False
             await self.ha.call_service("select", "select_option", self.cfg.zappi_mode_entity, {"option": a.desired})
+            await self._zappi_written(a.desired, a.actual)
             return True
         last = self._last_written.get(a.component)
         actual = None if self._echo_pending(a.component) else self._readback(a.component)

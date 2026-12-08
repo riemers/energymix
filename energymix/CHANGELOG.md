@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.64
+- Melding als de Zappi opdrachten niet aanneemt. Op 7 december om 00:15 bleven alle myenergi-gegevens in
+  Home Assistant stilstaan (Zappi/hub offline bij myenergi). Energymix zette de Zappi elke minuut op
+  Eco+, HA sprong steeds terug naar Fast, en 's nachts laadde de auto niet, zonder dat het zichtbaar was.
+  Na 5 keer dezelfde stand zetten zonder dat hij blijft staan, toont het dashboard nu "Zappi reageert
+  niet" en komt er een melding in Home Assistant. Die verdwijnt vanzelf zodra een opdracht weer blijft
+  staan
 ## 0.2.63
 - Einde salderen: vanaf 1 januari 2027 rekent de planner teruglevering tegen de kale beursprijs
   (afnameprijs min energiebelasting en inkoopvergoeding), niet meer tegen de afnameprijs. Tot en met
