@@ -522,6 +522,7 @@ export interface ApplianceItem {
   hours: [number, number] | null;
   last: number | null;
   phases: number[];
+  source: string | null;
 }
 
 export interface UnknownPattern {
@@ -535,7 +536,14 @@ export interface UnknownPattern {
   kwh_day: number;
   hours: [number, number] | null;
   last: number;
-  guesses: { name: string; icon: string }[];
+  guesses: Guess[];
+}
+
+export interface Guess {
+  name: string;
+  icon: string;
+  score?: number;
+  sure?: "waarschijnlijk" | "misschien" | "gok";
 }
 
 export interface Appliances {
@@ -543,6 +551,8 @@ export interface Appliances {
   ignored: ApplianceItem[];
   unknown: UnknownPattern[];
   unknown_total: number;
+  flicker: UnknownPattern[];
+  plugs_learned: number;
   events_total: number;
   first_event: number | null;
   days_seen: number;
@@ -550,7 +560,7 @@ export interface Appliances {
   baseline: { watts: number | null; per_phase: (number | null)[]; kwh_day: number | null };
   live_w: (number | null)[];
   rate_hz: (number | null)[];
-  recent: { t: number; phase: number; delta: number; car: boolean; name: string | null }[];
+  recent: { t: number; phase: number; delta: number; car: boolean; name: string | null; source: string | null }[];
   open: { phase: number; t: number; watts: number }[];
   price: number | null;
   victron_connected: boolean;

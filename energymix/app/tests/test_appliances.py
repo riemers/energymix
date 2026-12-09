@@ -112,3 +112,41 @@ def test_night_baseline_and_energy():
     row = db.execute("SELECT * FROM appl_daily").fetchone()
     assert abs(row["night_min_w"] - 80) < 1
     assert abs(row["kwh"] - 0.08) < 0.002
+
+
+def test_guesses_have_certainty():
+    g = guesses(2200, 170, 2)
+    assert g[0]["name"] == "Waterkoker" and g[0]["sure"] in ("waarschijnlijk", "misschien")
+    assert guesses(110, 18 * 60, 38)[0]["name"] == "Koelkast"
+    assert guesses(86, 17, 144) == [] or all(x["sure"] != "waarschijnlijk" for x in guesses(86, 17, 144))
+
+
+def test_learns_from_ha_power_plug():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    a = Appliances(db, TZ)
+    a.plug_w("sensor.huis_keuken_koelkast_power", "huis keuken koelkast Power", 0.0, T0)
+    for k in range(2):
+        base = T0 + k * 3600
+        # stekker meldt 4 s na de stap
+        a.plug_w("sensor.huis_keuken_koelkast_power", "huis keuken koelkast Power", 112.0, base + 104)
+        a.plug_w("sensor.huis_keuken_koelkast_power", "huis keuken koelkast Power", 0.0, base + 1204)
+        feed_all(a, [(t + k * 3600, w) for t, w in sig(150, [(100, 1200, 110)], 1500, seed=k)], phase=2)
+    feed_all(a, [(T0 + 2 * 3600 + i, 150.0) for i in range(200)], phase=2)
+    labels = a.labels()
+    assert len(labels) == 1
+    assert labels[0]["name"] == "huis keuken koelkast" and labels[0]["phase"] == 2
+    assert labels[0]["source"] == "sensor.huis_keuken_koelkast_power"
+    s = a.summary(now=T0 + 3 * 3600)
+    assert s["appliances"][0]["name"] == "huis keuken koelkast" and s["appliances"][0]["count"] == 2
+    assert any(r["source"] for r in s["recent"])
+
+
+def test_flicker_is_separated():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    a = Appliances(db, TZ)
+    for i in range(200):
+        a._save_raw(3, T0 + i * 600, T0 + i * 600 + 17, 86, 90)
+    s = a.summary(now=T0 + 200 * 600)
+    assert s["unknown"] == [] and len(s["flicker"]) == 1
