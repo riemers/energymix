@@ -13,6 +13,7 @@ import aiohttp
 
 from . import helpers
 from .config import Config
+from .appliances import Appliances
 from .carlearn import CarLearner, discover, parse_time_to_full
 from .discovery import suggest
 from .executor import Executor
@@ -49,6 +50,8 @@ class Engine:
             cfg.mqtt_host, cfg.mqtt_port, cfg.victron_portal_id, cfg.victron_vebus_instance,
             cfg.mqtt_username, cfg.mqtt_password,
         )
+        self.appliances = Appliances(store.db, ZoneInfo(cfg.timezone))
+        self.victron.consumption_listeners.append(self._on_consumption)
         self.executor = Executor(cfg, self.ha, self.victron, store)
         self.regulator = Regulator(cfg)
         self.export_regulator = ExportRegulator(cfg)
@@ -545,6 +548,10 @@ class Engine:
 
     async def shutdown(self) -> None:
         """Bij stoppen van de add-on: Victron niet in een tijdelijke stand achterlaten."""
+        try:
+            self.appliances.flush()
+        except Exception:  # noqa: BLE001
+            log.exception("Apparaten opslaan mislukt")
         if self.master and self.cfg.control.any:
             log.info("Afsluiten: Victron terug naar standaardwaarden")
             try:
@@ -573,6 +580,13 @@ class Engine:
         if self.ha.connected.is_set():
             self.state = self.collect()
             self.state_at = datetime.now(timezone.utc)
+            self.appliances.zappi_w(time.time(), self.state.zappi_w)
+
+    def _on_consumption(self, phase: int, w: float, t: float) -> None:
+        try:
+            self.appliances.feed(phase, w, t)
+        except Exception:  # noqa: BLE001
+            log.exception("Apparaten herkennen mislukt")
 
     def _seconds_to_next_tick(self) -> float:
         step = self.cfg.interval_minutes * 60

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.65
+- Nieuw tabblad **Apparaten**: herkent apparaten uit het huisverbruik per fase. De Victron GX stuurt via
+  MQTT ongeveer elke seconde het verbruik per fase (accu zit daar niet in). Een sprong naar een nieuw,
+  rustig niveau is een stap; een stap omhoog en later een even grote stap omlaag op dezelfde fase is één
+  keer aan/uit (vermogen, duur, fase, tijd). Stappen die samenvallen met een sprong van de Zappi zijn de
+  auto en tellen niet mee
+- Wat vaker terugkomt verschijnt onder "Wat was dit?" met een gok (koelkast, waterkoker, oven, ...).
+  Geef je het een naam, dan staat het voortaan bij Herkende apparaten met kWh per dag en kosten per
+  maand. Ook een stap die je net zag ("Zojuist") kun je direct benoemen: zet de waterkoker aan en noem hem
+- Sluipverbruik (laagste nachtniveau per fase) en "Overig / nog niet herkend" ten opzichte van het
+  gemeten huisverbruik zonder auto. Uitleg en de gemeten meetsnelheid onder "Hoe herkent hij dit?"
 ## 0.2.64
 - Melding als de Zappi opdrachten niet aanneemt. Op 7 december om 00:15 bleven alle myenergi-gegevens in
   Home Assistant stilstaan (Zappi/hub offline bij myenergi). Energymix zette de Zappi elke minuut op

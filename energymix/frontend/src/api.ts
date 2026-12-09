@@ -1,4 +1,4 @@
-import type { Decision, EntityOption, HindsightDay, HindsightList, Live, Review, Settings, Stats, Status } from "./types";
+import type { Appliances, Decision, EntityOption, HindsightDay, HindsightList, Live, Review, Settings, Stats, Status } from "./types";
 
 // Relatieve paden: werkt zowel achter HA Ingress als rechtstreeks
 //
@@ -46,3 +46,5 @@ export const searchEntities = (q: string) => get<EntityOption[]>(`api/entities?q
 export const getReview = (day?: string) => get<Review>(`api/review${day ? `?day=${day}` : ""}`);
 export const getHindsight = (days = 365) => get<HindsightList>(`api/hindsight?days=${days}`);
 export const getHindsightDay = (day: string) => get<HindsightDay>(`api/hindsight?day=${day}`);
+export const getAppliances = () => get<Appliances>("api/appliances");
+export const labelAppliance = (body: Record<string, unknown>) => post<Appliances>("api/appliances/label", body);

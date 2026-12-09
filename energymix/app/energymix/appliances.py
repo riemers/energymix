@@ -1,0 +1,503 @@
+"""Apparaten herkennen uit het huisverbruik per fase (NILM-light).
+
+De Victron GX stuurt via MQTT ongeveer elke seconde het verbruik per fase
+(`system/0/Ac/Consumption/L1..3/Power`, accu zit daar niet in). Daaruit:
+
+1. **Stappen**: per fase een sprong naar een nieuw, stabiel niveau (bijv. +2100 W).
+   Korte pieken (regelaar van de Multi, inschakelstroom) tellen niet als stap.
+2. **Aan/uit koppelen**: een stap omhoog en later een even grote stap omlaag op
+   dezelfde fase worden één gebeurtenis: vermogen, duur, fase, tijdstip.
+3. **Patronen**: gebeurtenissen die vaak terugkomen (zelfde fase, ±15 % vermogen,
+   vergelijkbare duur) vormen een groep. Een groep krijgt een naam van de gebruiker,
+   of een gok op basis van bekende vormen (koelkast, waterkoker, ...).
+
+De auto (Zappi) zit ook in het verbruik: stappen die samenvallen met een
+vermogenssprong van de Zappi worden weggelaten.
+"""
+
+from __future__ import annotations
+
+import math
+import sqlite3
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from statistics import median
+from zoneinfo import ZoneInfo
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS appl_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, phase INTEGER, t_on REAL, t_off REAL, watts REAL, peak REAL
+);
+CREATE INDEX IF NOT EXISTS appl_events_t ON appl_events (t_on);
+CREATE TABLE IF NOT EXISTS appl_labels (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, icon TEXT, phase INTEGER, watts REAL, dur_s REAL,
+    ignore INTEGER DEFAULT 0, created TEXT
+);
+-- Per dag en fase: gemeten huisverbruik (kWh, zonder auto) en het laagste nachtniveau (W)
+CREATE TABLE IF NOT EXISTS appl_daily (day TEXT, phase INTEGER, kwh REAL, seconds REAL, night_min_w REAL,
+    PRIMARY KEY (day, phase));
+"""
+
+MIN_STEP_W = 30.0  # kleinere sprongen zijn niet van ruis te onderscheiden
+SETTLE_N = 3  # zoveel metingen achter elkaar stabiel = nieuw niveau
+MAX_TRANSITION_S = 30.0  # langer onrustig: geen nette stap (motor, regelend apparaat)
+GAP_S = 30.0  # langer geen meting: niveau onbekend
+MAX_OPEN_S = 24 * 3600  # langer "aan" zonder uit: vergeten
+MATCH_W = 0.15  # aan en uit, of gebeurtenis en groep: binnen 15 % vermogen
+MATCH_DUR = 3.0  # en duur binnen een factor 3
+CAR_WINDOW_S = 90.0  # stap binnen zoveel s van een Zappi-sprong: auto
+CAR_STEP_W = 300.0
+CLUSTER_DAYS = 30
+MIN_CLUSTER = 3  # pas vanaf zoveel keer een patroon
+STATS_DAYS = 7
+NIGHT_HOURS = (1, 5)  # lokaal, voor het sluipverbruik
+BUCKET_S = 300  # 5 minuten gemiddeld voor het nachtniveau
+
+
+def tol_w(level: float) -> float:
+    """Wat nog als "zelfde niveau" telt: ruis van de meter en kleine schommelingen."""
+    return max(20.0, 0.02 * abs(level))
+
+
+@dataclass
+class Step:
+    t: float
+    phase: int  # 1..3
+    delta: float
+    peak: float  # hoogste waarde tijdens de overgang boven het oude niveau (inschakelpiek)
+    car: bool = False
+
+
+@dataclass
+class Event:
+    phase: int
+    t_on: float
+    t_off: float
+    watts: float
+    peak: float
+
+    @property
+    def dur_s(self) -> float:
+        return self.t_off - self.t_on
+
+
+class StepDetector:
+    """Eén fase: zoekt sprongen naar een nieuw stabiel niveau."""
+
+    def __init__(self, phase: int):
+        self.phase = phase
+        self.level: float | None = None
+        self.last_t: float | None = None
+        self.trans: list[tuple[float, float]] | None = None  # metingen sinds het niveau verliet
+        self.before = 0.0
+        self.warm: list[float] = []
+
+    def feed(self, t: float, w: float) -> Step | None:
+        if self.last_t is not None and t - self.last_t > GAP_S:
+            self.level, self.trans, self.warm = None, None, []
+        self.last_t = t
+        if self.level is None:
+            self.warm.append(w)
+            self.warm = self.warm[-SETTLE_N:]
+            if len(self.warm) == SETTLE_N and max(self.warm) - min(self.warm) <= 2 * tol_w(w):
+                self.level = sum(self.warm) / SETTLE_N
+            return None
+        if self.trans is None:
+            if abs(w - self.level) <= tol_w(self.level):
+                self.level += 0.1 * (w - self.level)  # langzaam meebewegen
+                return None
+            self.trans, self.before = [(t, w)], self.level
+            return None
+        self.trans.append((t, w))
+        tail = [x for _, x in self.trans[-SETTLE_N:]]
+        if len(tail) == SETTLE_N:
+            mean = sum(tail) / SETTLE_N
+            if max(tail) - min(tail) <= 2 * tol_w(mean):
+                start = self.trans[0][0]
+                peak = max(x for _, x in self.trans) - self.before
+                self.level, self.trans = mean, None
+                delta = mean - self.before
+                if abs(delta) >= MIN_STEP_W:
+                    return Step(start, self.phase, delta, peak if delta > 0 else delta)
+                return None
+        if t - self.trans[0][0] > MAX_TRANSITION_S:
+            self.level = median(x for _, x in self.trans[-5:])
+            self.trans = None
+        return None
+
+
+class Pairer:
+    """Koppelt een stap omhoog aan een latere, even grote stap omlaag op dezelfde fase."""
+
+    def __init__(self):
+        self.open: list[Step] = []
+
+    def feed(self, s: Step) -> Event | None:
+        self.open = [o for o in self.open if s.t - o.t <= MAX_OPEN_S]
+        if s.delta > 0:
+            self.open.append(s)
+            self.open = self.open[-40:]
+            return None
+        off = -s.delta
+        best = None
+        for o in reversed(self.open):  # meest recente eerst
+            if abs(o.delta - off) <= max(25.0, MATCH_W * o.delta):
+                best = o
+                break
+        if best is None:
+            return None
+        self.open.remove(best)
+        return Event(s.phase, best.t, s.t, (best.delta + off) / 2, max(best.peak, best.delta))
+
+
+# ---------------------------------------------------------------- gokken
+@dataclass
+class Rule:
+    name: str
+    icon: str
+    w: tuple[float, float]
+    dur_min: tuple[float, float]
+    per_day: tuple[float, float] = (0, 1e9)
+
+
+RULES = [
+    Rule("Koelkast / vriezer", "🧊", (50, 220), (4, 60), (6, 1e9)),
+    Rule("Waterkoker", "☕", (1700, 3200), (0.7, 7)),
+    Rule("Magnetron", "🍲", (700, 1600), (0.3, 15)),
+    Rule("Wasmachine (verwarmen)", "👕", (1700, 2500), (5, 35), (0, 3)),
+    Rule("Vaatwasser (verwarmen)", "🍽️", (1700, 2500), (8, 40), (0, 3)),
+    Rule("Oven", "🔥", (1800, 3600), (15, 120), (0, 3)),
+    Rule("Droger", "🌀", (400, 1000), (40, 180), (0, 3)),
+    Rule("Droger (condens)", "🌀", (2000, 2800), (5, 90), (0, 3)),
+    Rule("Föhn", "💨", (1000, 2200), (1, 12)),
+    Rule("Inductie / kookplaat", "🍳", (1000, 3700), (2, 60)),
+    Rule("Stofzuiger", "🧹", (500, 1500), (2, 30), (0, 3)),
+    Rule("CV-pomp / ketel", "♨️", (30, 120), (5, 240), (2, 1e9)),
+    Rule("Verlichting / tv", "💡", (30, 250), (30, 600), (0, 6)),
+]
+
+
+def guesses(watts: float, dur_s: float, per_day: float) -> list[dict]:
+    m = dur_s / 60
+    out = []
+    for r in RULES:
+        if r.w[0] <= watts <= r.w[1] and r.dur_min[0] <= m <= r.dur_min[1] and r.per_day[0] <= per_day <= r.per_day[1]:
+            out.append({"name": r.name, "icon": r.icon})
+    return out[:3]
+
+
+def icon_for(name: str) -> str:
+    low = name.lower()
+    for r in RULES:
+        if r.name.split()[0].lower() in low:
+            return r.icon
+    for k, ic in (("koel", "🧊"), ("vries", "🧊"), ("was", "👕"), ("vaat", "🍽️"), ("droog", "🌀"), ("oven", "🔥"),
+                  ("kook", "🍳"), ("pomp", "♨️"), ("lamp", "💡"), ("tv", "📺"), ("pc", "🖥️"), ("computer", "🖥️"),
+                  ("koffie", "☕"), ("aquarium", "🐠"), ("airco", "❄️"), ("server", "🖥️")):
+        if k in low:
+            return ic
+    return "🔌"
+
+
+def _close(watts: float, dur_s: float, cw: float, cd: float) -> float | None:
+    """Afstand tot een groep/label (None = past niet)."""
+    if cw <= 0 or abs(watts - cw) > MATCH_W * cw + 10:
+        return None
+    if cd > 0 and dur_s > 0:
+        r = abs(math.log(dur_s / cd))
+        if r > math.log(MATCH_DUR):
+            return None
+    else:
+        r = 0.0
+    return abs(watts - cw) / cw + r / 4
+
+
+def cluster(events: list[Event]) -> list[dict]:
+    """Groepeer gebeurtenissen: zelfde fase, vermogen binnen 15 %, duur binnen factor 3."""
+    groups: list[dict] = []
+    for e in sorted(events, key=lambda e: -e.watts):
+        best, bd = None, None
+        for g in groups:
+            if g["phase"] != e.phase:
+                continue
+            d = _close(e.watts, e.dur_s, g["watts"], g["dur_s"])
+            if d is not None and (bd is None or d < bd):
+                best, bd = g, d
+        if best is None:
+            groups.append({"phase": e.phase, "watts": e.watts, "dur_s": e.dur_s, "_lw": [e.watts],
+                           "_ld": [math.log(max(e.dur_s, 1))], "events": [e]})
+        else:
+            best["events"].append(e)
+            best["_lw"].append(e.watts)
+            best["_ld"].append(math.log(max(e.dur_s, 1)))
+            best["watts"] = median(best["_lw"])
+            best["dur_s"] = math.exp(median(best["_ld"]))
+    for g in groups:
+        g.pop("_lw"), g.pop("_ld")
+    return groups
+
+
+# ---------------------------------------------------------------- beheer
+@dataclass
+class PhaseRate:
+    times: deque = field(default_factory=lambda: deque(maxlen=120))
+
+    def hz(self, now: float) -> float | None:
+        ts = [t for t in self.times if now - t <= 60]
+        if len(ts) < 2:
+            return None
+        return (len(ts) - 1) / (ts[-1] - ts[0]) if ts[-1] > ts[0] else None
+
+
+class Appliances:
+    def __init__(self, db: sqlite3.Connection, tz: ZoneInfo):
+        self.db, self.tz = db, tz
+        self.db.executescript(SCHEMA)
+        self.db.commit()
+        self.det = {p: StepDetector(p) for p in (1, 2, 3)}
+        self.pair = {p: Pairer() for p in (1, 2, 3)}
+        self.rate = {p: PhaseRate() for p in (1, 2, 3)}
+        self.last_w: dict[int, tuple[float, float]] = {}
+        self.recent: deque = deque(maxlen=40)  # recente stappen, voor "zojuist"
+        self.pending: list[Step] = []  # stappen die nog op de Zappi-check wachten
+        self.zappi: deque = deque(maxlen=200)  # (t, W)
+        self._bucket: dict[int, list[float]] = {}  # fase -> [start, energie Ws, seconden]
+        self._cache: tuple[float, dict] | None = None
+
+    # ------------------------------------------------------------ invoer
+    def zappi_w(self, t: float, w: float | None) -> None:
+        if w is not None:
+            self.zappi.append((t, w))
+
+    def _zappi_jump(self, t: float, delta: float) -> bool:
+        """Sprong in het Zappi-vermogen rond t, van ongeveer deze grootte?"""
+        pts = [(tt, w) for tt, w in self.zappi if t - CAR_WINDOW_S - 60 <= tt <= t + CAR_WINDOW_S]
+        if len(pts) < 2:
+            return False
+        for (t0, w0), (t1, w1) in zip(pts, pts[1:]):
+            d = w1 - w0
+            if abs(d) >= CAR_STEP_W and abs(t1 - t) <= CAR_WINDOW_S and (d > 0) == (delta > 0):
+                if abs(abs(d) - abs(delta)) <= 0.35 * abs(d) + 200:
+                    return True
+        return False
+
+    def feed(self, phase: int, w: float, t: float | None = None) -> None:
+        t = time.time() if t is None else t
+        if phase not in self.det:
+            return
+        self.rate[phase].times.append(t)
+        prev = self.last_w.get(phase)
+        self.last_w[phase] = (w, t)
+        if prev is not None and 0 < t - prev[1] <= GAP_S:
+            self._energy(phase, prev[0], t - prev[1], t)
+        s = self.det[phase].feed(t, w)
+        if s is not None:
+            self.pending.append(s)
+        self._flush_pending(t)
+
+    def _flush_pending(self, now: float) -> None:
+        """Na CAR_WINDOW_S weten we of de Zappi rond de stap ook sprong."""
+        keep = []
+        for s in self.pending:
+            if now - s.t < CAR_WINDOW_S:
+                keep.append(s)
+                continue
+            s.car = abs(s.delta) >= CAR_STEP_W and self._zappi_jump(s.t, s.delta)
+            self.recent.append(s)
+            if s.car:
+                continue
+            ev = self.pair[s.phase].feed(s)
+            if ev is not None:
+                self._save(ev)
+        self.pending = keep
+
+    def _save_raw(self, phase: int, t_on: float, t_off: float, watts: float, peak: float) -> None:
+        self._save(Event(phase, t_on, t_off, watts, peak))
+
+    def _save(self, e: Event) -> None:
+        self.db.execute("INSERT INTO appl_events (phase, t_on, t_off, watts, peak) VALUES (?,?,?,?,?)",
+                        (e.phase, e.t_on, e.t_off, round(e.watts, 1), round(e.peak, 1)))
+        self.db.commit()
+        self._cache = None
+
+    def _energy(self, phase: int, w: float, dt: float, t: float) -> None:
+        b = self._bucket.get(phase)
+        start = t - t % BUCKET_S
+        if b is None:
+            b = self._bucket[phase] = [start, 0.0, 0.0]
+        if b[0] != start:
+            self._close_bucket(phase, b)
+            b[:] = [start, 0.0, 0.0]
+        b[1] += max(0.0, w) * dt
+        b[2] += dt
+
+    def _close_bucket(self, phase: int, b: list[float]) -> None:
+        if b[2] <= 0:
+            return
+        local = datetime.fromtimestamp(b[0], self.tz)
+        day = local.date().isoformat()
+        avg = b[1] / b[2]
+        night = NIGHT_HOURS[0] <= local.hour < NIGHT_HOURS[1] and b[2] >= BUCKET_S * 0.8
+        self.db.execute(
+            "INSERT INTO appl_daily (day, phase, kwh, seconds, night_min_w) VALUES (?,?,?,?,?) "
+            "ON CONFLICT(day, phase) DO UPDATE SET kwh = kwh + excluded.kwh, seconds = seconds + excluded.seconds, "
+            "night_min_w = CASE WHEN excluded.night_min_w IS NULL THEN night_min_w "
+            "WHEN night_min_w IS NULL OR excluded.night_min_w < night_min_w THEN excluded.night_min_w "
+            "ELSE night_min_w END",
+            (day, phase, b[1] / 3.6e6, b[2], avg if night else None))
+        self.db.commit()
+
+    # ------------------------------------------------------------ labels
+    def labels(self) -> list[sqlite3.Row]:
+        return list(self.db.execute("SELECT * FROM appl_labels ORDER BY id"))
+
+    def add_label(self, name: str, phase: int, watts: float, dur_s: float, ignore: bool = False,
+                  icon: str | None = None) -> int:
+        name = (name or "").strip()[:60] or ("Negeren" if ignore else "Apparaat")
+        cur = self.db.execute(
+            "INSERT INTO appl_labels (name, icon, phase, watts, dur_s, ignore, created) VALUES (?,?,?,?,?,?,?)",
+            (name, icon or icon_for(name), int(phase), float(watts), float(dur_s), 1 if ignore else 0,
+             datetime.now(timezone.utc).isoformat()))
+        self.db.commit()
+        self._cache = None
+        return int(cur.lastrowid)
+
+    def delete_label(self, label_id: int) -> None:
+        self.db.execute("DELETE FROM appl_labels WHERE id = ?", (label_id,))
+        self.db.commit()
+        self._cache = None
+
+    def rename_by_name(self, old: str, new: str) -> None:
+        new = new.strip()[:60]
+        if new:
+            self.db.execute("UPDATE appl_labels SET name = ?, icon = ? WHERE name = ?", (new, icon_for(new), old))
+            self.db.commit()
+            self._cache = None
+
+    def match_label(self, phase: int, watts: float, dur_s: float, labels=None) -> sqlite3.Row | None:
+        best, bd = None, None
+        for lb in labels if labels is not None else self.labels():
+            if lb["phase"] and lb["phase"] != phase:
+                continue
+            d = _close(watts, dur_s, lb["watts"], lb["dur_s"])
+            if d is not None and (bd is None or d < bd):
+                best, bd = lb, d
+        return best
+
+    # ------------------------------------------------------------ overzicht
+    def events(self, since: float) -> list[Event]:
+        return [Event(r["phase"], r["t_on"], r["t_off"], r["watts"], r["peak"] or r["watts"])
+                for r in self.db.execute("SELECT * FROM appl_events WHERE t_on >= ? ORDER BY t_on", (since,))]
+
+    def _hours(self, evs: list[Event]) -> tuple[int, int] | None:
+        if len(evs) < 3:
+            return None
+        hs = sorted(datetime.fromtimestamp(e.t_on, self.tz).hour + datetime.fromtimestamp(e.t_on, self.tz).minute / 60
+                    for e in evs)
+        lo, hi = hs[len(hs) // 4], hs[(len(hs) * 3) // 4]
+        if hi - lo > 10:
+            return None  # de hele dag door
+        return int(lo), int(math.ceil(hi + 0.01)) % 24
+
+    def summary(self, now: float | None = None) -> dict:
+        now = time.time() if now is None else now
+        if self._cache and now - self._cache[0] < 30:
+            return {**self._cache[1], **self._live(now)}
+        evs = self.events(now - CLUSTER_DAYS * 86400)
+        first = self.db.execute("SELECT MIN(t_on) AS t FROM appl_events").fetchone()["t"]
+        days_seen = max(1 / 24, min(STATS_DAYS, (now - first) / 86400)) if first else 0
+        labels = self.labels()
+        stats_from = now - STATS_DAYS * 86400
+
+        def describe(group: list[Event]) -> dict:
+            recent = [e for e in group if e.t_on >= stats_from]
+            span = days_seen or 1
+            kwh = sum(e.watts * e.dur_s for e in recent) / 3.6e6
+            return {
+                "watts": round(median(e.watts for e in group)),
+                "peak": round(median(e.peak for e in group)),
+                "dur_s": round(math.exp(median(math.log(max(e.dur_s, 1)) for e in group))),
+                "count": len(group), "per_day": round(len(recent) / span, 1), "kwh_day": round(kwh / span, 3),
+                "hours": self._hours(group) if len(recent) / span < 4 else None, "last": max(e.t_off for e in group),
+                "phases": sorted({e.phase for e in group}),
+            }
+
+        # Eerst wat een naam heeft, de rest groeperen
+        named: dict[str, dict] = {}
+        rest: list[Event] = []
+        for e in evs:
+            lb = self.match_label(e.phase, e.watts, e.dur_s, labels)
+            if lb is None:
+                rest.append(e)
+                continue
+            n = named.setdefault(lb["name"], {"name": lb["name"], "icon": lb["icon"], "ignore": bool(lb["ignore"]),
+                                              "label_ids": set(), "_ev": []})
+            n["label_ids"].add(lb["id"])
+            n["_ev"].append(e)
+        # namen zonder recente gebeurtenissen toch tonen
+        for lb in labels:
+            named.setdefault(lb["name"], {"name": lb["name"], "icon": lb["icon"], "ignore": bool(lb["ignore"]),
+                                          "label_ids": set(), "_ev": []})["label_ids"].add(lb["id"])
+        appliances, ignored = [], []
+        for n in named.values():
+            ev = n.pop("_ev")
+            n["label_ids"] = sorted(n["label_ids"])
+            n.update(describe(ev) if ev else {"watts": None, "dur_s": None, "count": 0, "per_day": 0, "kwh_day": 0,
+                                              "hours": None, "last": None, "phases": [], "peak": None})
+            (ignored if n["ignore"] else appliances).append(n)
+        appliances.sort(key=lambda a: -(a["kwh_day"] or 0))
+
+        unknown = []
+        for g in cluster(rest):
+            if len(g["events"]) < MIN_CLUSTER:
+                continue
+            d = describe(g["events"])
+            d.update(phase=g["phase"], key={"phase": g["phase"], "watts": round(g["watts"]), "dur_s": round(g["dur_s"])},
+                     guesses=guesses(d["watts"], d["dur_s"], d["per_day"]))
+            unknown.append(d)
+        unknown.sort(key=lambda u: -(u["kwh_day"] * 3 + u["per_day"] * 0.01 + u["count"] * 0.001))
+
+        # Huisverbruik en sluipverbruik (laatste STATS_DAYS dagen)
+        day0 = datetime.fromtimestamp(stats_from, self.tz).date().isoformat()
+        today = datetime.fromtimestamp(now, self.tz).date().isoformat()
+        rows = list(self.db.execute("SELECT * FROM appl_daily WHERE day >= ? AND day < ?", (day0, today)))
+        tot_kwh = sum(r["kwh"] for r in rows)
+        tot_s = max((sum(r["seconds"] for r in rows if r["phase"] == p) for p in (1, 2, 3)), default=0)
+        house_kwh_day = tot_kwh / (tot_s / 86400) if tot_s >= 3600 * 6 else None
+        base = []
+        for p in (1, 2, 3):
+            vals = [r["night_min_w"] for r in rows if r["phase"] == p and r["night_min_w"] is not None]
+            base.append(round(median(vals)) if vals else None)
+        base_w = sum(b for b in base if b is not None) if any(b is not None for b in base) else None
+        out = {
+            "appliances": appliances, "ignored": ignored, "unknown": unknown[:8], "unknown_total": len(unknown),
+            "events_total": self.db.execute("SELECT COUNT(*) AS n FROM appl_events").fetchone()["n"],
+            "first_event": first, "days_seen": round(days_seen, 2),
+            "house_kwh_day": round(house_kwh_day, 2) if house_kwh_day is not None else None,
+            "baseline": {"watts": base_w, "per_phase": base,
+                         "kwh_day": round(base_w * 24 / 1000, 2) if base_w is not None else None},
+        }
+        self._cache = (now, out)
+        return {**out, **self._live(now)}
+
+    def _live(self, now: float) -> dict:
+        labels = self.labels()
+        recent = []
+        for s in list(self.recent)[-15:][::-1]:
+            lb = None if s.car else self.match_label(s.phase, abs(s.delta), 0, labels)
+            recent.append({"t": s.t, "phase": s.phase, "delta": round(s.delta), "car": s.car,
+                           "name": lb["name"] if lb else None})
+        live = []
+        for p in (1, 2, 3):
+            v = self.last_w.get(p)
+            live.append(round(v[0]) if v and now - v[1] <= 60 else None)
+        return {"live_w": live, "rate_hz": [(lambda h: round(h, 2) if h else None)(self.rate[p].hz(now)) for p in (1, 2, 3)],
+                "recent": recent, "open": [{"phase": o.phase, "t": o.t, "watts": round(o.delta)}
+                                           for p in (1, 2, 3) for o in self.pair[p].open[-5:]]}
+
+    def flush(self) -> None:
+        for p, b in self._bucket.items():
+            self._close_bucket(p, b)
+            b[1] = b[2] = 0.0

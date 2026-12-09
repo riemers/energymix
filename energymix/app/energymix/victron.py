@@ -29,6 +29,8 @@ class Victron:
         self.values: dict[str, tuple[float, float]] = {}  # pad -> (waarde, tijd)
         self.texts: dict[str, str] = {}  # pad -> tekst (namen, actieve accu-service)
         self.connected = False
+        # Wie het verbruik per fase direct wil horen (apparaten herkennen): fn(fase 1..3, W, tijd)
+        self.consumption_listeners: list = []
 
     @property
     def configured(self) -> bool:
@@ -83,6 +85,8 @@ class Victron:
             f"N/{p}/settings/0/Settings/SystemSetup/MaxChargeCurrent",
             f"N/{p}/settings/0/Settings/CGwacs/AcPowerSetPoint",
             f"N/{p}/system/0/Ac/PvOnGrid/+/Power",
+            # Huisverbruik per fase (zonder accu), ~1x per seconde: voor apparaten herkennen
+            f"N/{p}/system/0/Ac/Consumption/+/Power",
             f"N/{p}/system/0/Ac/PvOnOutput/+/Power",
             f"N/{p}/vebus/{self.vebus}/Ac/NumberOfPhases",
             # AC-kant van de Multi's: voor het gemeten rendement heen en terug
@@ -111,7 +115,15 @@ class Victron:
         if isinstance(val, bool):
             return
         if isinstance(val, (int, float)):
-            self.values[path] = (float(val), now if now is not None else time.time())
+            t = now if now is not None else time.time()
+            self.values[path] = (float(val), t)
+            if self.consumption_listeners and path.startswith("system/0/Ac/Consumption/L") and path.endswith("/Power"):
+                try:
+                    phase = int(path[len("system/0/Ac/Consumption/L")])
+                except ValueError:
+                    return
+                for fn in self.consumption_listeners:
+                    fn(phase, float(val), t)
         elif isinstance(val, str):
             self.texts[path] = val
 

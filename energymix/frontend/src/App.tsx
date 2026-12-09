@@ -13,13 +13,15 @@ import Hindsight from "./Hindsight";
 import Review from "./Review";
 import Sessions from "./Sessions";
 import Timeline from "./Timeline";
+import Apparaten from "./Apparaten";
 import { Badge, Card } from "./ui";
 import type { Action, Decision, Live, Stats as StatsT, Status, Summary } from "./types";
 
-type Tab = "overzicht" | "statistiek" | "logboek" | "instellingen";
+type Tab = "overzicht" | "statistiek" | "apparaten" | "logboek" | "instellingen";
 const TABS: { key: Tab; label: string }[] = [
   { key: "overzicht", label: "Overzicht" },
   { key: "statistiek", label: "Statistiek" },
+  { key: "apparaten", label: "Apparaten" },
   { key: "logboek", label: "Logboek" },
   { key: "instellingen", label: "Instellingen" },
 ];
@@ -153,6 +155,7 @@ export default function App() {
 
       {status && tab === "overzicht" && <Overview status={status} live={live ?? status.live} onStatus={setStatus} />}
       {status && tab === "statistiek" && <Stats stats={stats} status={status} />}
+      {tab === "apparaten" && <Apparaten tz={tz} />}
       {tab === "logboek" && (
         <Card title="Beslissingen">
           <DecisionLog items={decisions} tz={tz} />
