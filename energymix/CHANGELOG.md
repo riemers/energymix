@@ -1,6 +1,6 @@
 # Changelog
 
-## Nog niet uitgebracht
+## 0.2.66
 - Apparaten leert nu zelf van je stroommeters in Home Assistant (slimme stekkers, schakelaars met
   meting). Verspringt zo'n meter op hetzelfde moment ongeveer even veel als een stap op een fase, dan weet
   hij wat het was; na 2 keer staat het apparaat met die naam in de lijst (📡). Totaalmeters (Victron,
