@@ -1,6 +1,6 @@
 # Changelog
 
-## Nog niet uitgebracht
+## 0.2.65
 - Nieuw tabblad **Apparaten**: herkent apparaten uit het huisverbruik per fase. De Victron GX stuurt via
   MQTT ongeveer elke seconde het verbruik per fase (accu zit daar niet in). Een sprong naar een nieuw,
   rustig niveau is een stap; een stap omhoog en later een even grote stap omlaag op dezelfde fase is één
