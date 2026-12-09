@@ -37,7 +37,11 @@ ARCHIVE_SECONDS = 3600  # metingen per minuut → blijvend archief per kwartier
 # dus de toestand vaker opnieuw opbouwen dan de regelaar (die blijft op regulator_seconds)
 LIVE_SECONDS = 2
 PUBLISH_PREFIX = "energymix"
-PRICE_RETRY_AFTER_13 = 60  # s tussen pogingen zolang de prijzen van morgen ontbreken
+PRICE_RETRY_AFTER_13 = 60
+# Geen apparaat-stroommeters: totalen van het huis, net, zon, accu en auto
+PLUG_EXCLUDE = ("victron", "envoy", "tibber", "zappi", "myenergi", "energymix", "inverter", "grid", "netto", "net_",
+                "solar", "zon", "pv", "battery", "accu", "verbruik", "consumption", "production", "p1", "dsmr",
+                "phase", "fase", "total", "totaal", "average", "max_power", "min_power", "forecast", "estimated")  # s tussen pogingen zolang de prijzen van morgen ontbreken
 
 
 class Engine:
@@ -100,7 +104,31 @@ class Engine:
         ents |= {h.entity_id for h in helpers.HELPERS}
         return {e for e in ents if e}
 
+    def _plug_candidate(self, entity_id: str, new: dict) -> bool:
+        """Een stroommeter van één apparaat (stekker, schakelaar met meting), geen totaalmeter."""
+        if not entity_id.startswith("sensor."):
+            return False
+        attrs = new.get("attributes") or {}
+        if str(attrs.get("unit_of_measurement", "")).lower() not in {"w", "kw"}:
+            return False
+        c = self.cfg
+        if entity_id in {c.pv_power_entity, c.grid_power_entity, c.battery_power_entity, c.house_power_entity,
+                         c.zappi_power_entity, c.grid_l1_entity, c.grid_l2_entity, c.grid_l3_entity}:
+            return False
+        low = (entity_id + " " + str(attrs.get("friendly_name", ""))).lower()
+        return not any(k in low for k in PLUG_EXCLUDE)
+
     def _on_ha_change(self, entity_id: str, _new: dict) -> None:
+        if self._plug_candidate(entity_id, _new):
+            try:
+                w = float(_new.get("state"))
+                if str((_new.get("attributes") or {}).get("unit_of_measurement", "")).lower() == "kw":
+                    w *= 1000
+                if 0 <= w <= 4000:
+                    self.appliances.plug_w(entity_id, str((_new.get("attributes") or {}).get("friendly_name") or entity_id),
+                                           w, time.time())
+            except (TypeError, ValueError):
+                pass
         if entity_id in self.watched:
             log.debug("Wijziging %s: opnieuw plannen", entity_id)
             self._wake.set()

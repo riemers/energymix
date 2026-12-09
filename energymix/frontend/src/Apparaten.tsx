@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { getAppliances, labelAppliance } from "./api";
-import type { ApplianceItem, Appliances, UnknownPattern } from "./types";
+import type { ApplianceItem, Appliances, Guess, UnknownPattern } from "./types";
 import { Card } from "./ui";
 
 const PHASE_COLORS = ["#38bdf8", "#a78bfa", "#f472b6"];
@@ -129,7 +129,7 @@ export default function Apparaten({ tz }: { tz: string }) {
         </Card>
 
         <Card title={<span className="text-amber-200">❓ Wat was dit?</span>} className="border-amber-300/20">
-          {data.unknown.length === 0 ? (
+          {data.unknown.length === 0 && data.flicker.length > 0 ? null : data.unknown.length === 0 ? (
             <p className="text-sm text-slate-400">
               {data.events_total < 20
                 ? `Nog aan het leren: ${data.events_total} keer iets aan en uit gezien. Na een dag of twee verschijnen hier de patronen die vaker terugkomen.`
@@ -143,6 +143,16 @@ export default function Apparaten({ tz }: { tz: string }) {
               {data.unknown_total > data.unknown.length && (
                 <p className="text-xs text-slate-500">en nog {data.unknown_total - data.unknown.length} kleinere patronen</p>
               )}
+            </div>
+          )}
+          {data.flicker.length > 0 && (
+            <div className="mt-4 grid gap-3">
+              <div className="text-[13px] text-slate-300">
+                Snel op en neer <span className="text-slate-500">· kort (minder dan een minuut), klein en heel vaak. Meestal iets dat bijregelt: pomp, ventilator, verwarming op thermostaat. Ook dat is iets, dus geef het gerust een naam.</span>
+              </div>
+              {data.flicker.map((u) => (
+                <UnknownCard key={`f-${u.key.phase}-${u.key.watts}-${u.key.dur_s}`} u={u} tz={tz} onAct={act} />
+              ))}
             </div>
           )}
         </Card>
@@ -170,6 +180,8 @@ export default function Apparaten({ tz }: { tz: string }) {
             <p>De Victron meet het huisverbruik per fase (zonder accu). Elke keer dat dat in één keer verspringt naar een nieuw, rustig niveau is dat een <b className="text-slate-200">stap</b>, bijvoorbeeld +2,1 kW op L3.</p>
             <p>Een stap omhoog en later een even grote stap omlaag op dezelfde fase vormen samen één keer <b className="text-slate-200">aan en uit</b>: vermogen, duur, fase en tijdstip.</p>
             <p>Wat vaak terugkomt (zelfde fase, ±15% vermogen, vergelijkbare duur) wordt een <b className="text-slate-200">patroon</b>. Geef je het een naam, dan telt hij het voortaan als dat apparaat.</p>
+            <p><b className="text-slate-200">Zelf leren van stekkers:</b> verspringt een stroommeter in Home Assistant (slimme stekker, schakelaar met meting) op hetzelfde moment even veel als een stap op een fase, dan weet hij wat het was. Na 2 keer zet hij het apparaat met die naam in de lijst (📡). {data.plugs_learned ? `Tot nu toe ${data.plugs_learned} meter${data.plugs_learned === 1 ? "" : "s"} gekoppeld.` : ""}</p>
+            <p>Gokken komen uit typische waarden (vermogen, duur, hoe vaak per dag) van gemeten huishoudens. Groen = waarschijnlijk.</p>
             <p>Stappen die samenvallen met een sprong van de Zappi zijn de auto en tellen niet mee. Onder ~30 W of heel geleidelijk regelende apparaten (warmtepomp, dimmers) ziet hij niet als apart apparaat: die vallen onder Overig.</p>
             <p>Meetsnelheid nu: {data.rate_hz.map((h, i) => `L${i + 1} ${h ? `${num(h)}×/s` : "–"}`).join(" · ")}. Totaal {data.events_total} keer aan/uit gezien.</p>
           </div>
@@ -209,9 +221,10 @@ function ApplianceRow({ a, tz, pct, money, onAct }: { a: ApplianceItem; tz: stri
   const sub = a.count
     ? [`~${kw(a.watts)}`, a.per_day >= 1 ? `${num(a.per_day)}× per dag` : `${a.count}× gezien`, a.dur_s ? `±${dur(a.dur_s)}` : "", hoursText(a.hours)].filter(Boolean).join(" · ")
     : "deze week niet gezien";
+  const learned = a.source ? "📡 zelf geleerd van stekker · " : "";
   return (
     <div>
-      <Row icon={a.icon} name={a.name} sub={sub} phases={a.phases} pct={pct} color={PHASE_COLORS[(a.phases[0] ?? 1) - 1]} value={`${num(a.kwh_day, a.kwh_day < 1 ? 2 : 1)} kWh`} money={money} onClick={() => setOpen(!open)} />
+      <Row icon={a.icon} name={a.name} sub={learned + sub} phases={a.phases} pct={pct} color={PHASE_COLORS[(a.phases[0] ?? 1) - 1]} value={`${num(a.kwh_day, a.kwh_day < 1 ? 2 : 1)} kWh`} money={money} onClick={() => setOpen(!open)} />
       {open && (
         <div className="mb-2 ml-11 flex flex-wrap items-center gap-2 text-xs text-slate-400">
           {a.last && <span>laatst {whenLast(a.last, tz)} ·</span>}
@@ -224,16 +237,17 @@ function ApplianceRow({ a, tz, pct, money, onAct }: { a: ApplianceItem; tz: stri
   );
 }
 
-function NameForm({ onSave, onIgnore, guesses = [] }: { onSave: (name: string) => void; onIgnore?: () => void; guesses?: { name: string; icon: string }[] }) {
+function NameForm({ onSave, onIgnore, guesses = [] }: { onSave: (name: string) => void; onIgnore?: () => void; guesses?: Guess[] }) {
   const [name, setName] = useState("");
   return (
     <div className="space-y-2">
       {guesses.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
           {guesses.map((g) => (
-            <button key={g.name} onClick={() => onSave(g.name)}
-              className="rounded-full border border-white/10 px-2.5 py-1 text-xs text-slate-200 hover:border-amber-300/50 hover:bg-amber-300/10">
-              {g.icon} {g.name}?
+            <button key={g.name} onClick={() => onSave(g.name)} title="klik om deze naam te geven"
+              className={`rounded-full border px-2.5 py-1 text-xs hover:border-amber-300/50 hover:bg-amber-300/10 ${
+                g.sure === "waarschijnlijk" ? "border-emerald-400/50 bg-emerald-400/10 text-emerald-100" : "border-white/10 text-slate-200"}`}>
+              {g.icon} {g.name}{g.sure ? <span className="ml-1 text-[10px] text-slate-400">{g.sure}</span> : "?"}
             </button>
           ))}
         </div>
@@ -296,7 +310,7 @@ function LiveCard({ data, tz, onAct }: { data: Appliances; tz: string; onAct: (b
               <span className="w-10 tabular-nums text-slate-500">{clock(r.t, tz)}</span>
               <span className="w-5 font-medium" style={{ color: PHASE_COLORS[r.phase - 1] }}>L{r.phase}</span>
               <span className={`w-16 tabular-nums ${r.delta > 0 ? "text-slate-100" : "text-slate-400"}`}>{r.delta > 0 ? "+" : "−"}{kw(Math.abs(r.delta))}</span>
-              <span className="flex-1 truncate text-slate-300">{r.car ? "🚗 auto" : r.name ?? ""}</span>
+              <span className="flex-1 truncate text-slate-300">{r.car ? "🚗 auto" : r.source ? `📡 ${r.name}` : r.name ?? ""}</span>
               {!r.car && !r.name && r.delta > 0 && (
                 <button className="text-amber-200 hover:underline" onClick={() => setNaming(naming === r.t ? null : r.t)}>wat was dit?</button>
               )}

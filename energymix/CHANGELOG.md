@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.66
+- Apparaten leert nu zelf van je stroommeters in Home Assistant (slimme stekkers, schakelaars met
+  meting). Verspringt zo'n meter op hetzelfde moment ongeveer even veel als een stap op een fase, dan weet
+  hij wat het was; na 2 keer staat het apparaat met die naam in de lijst (📡). Totaalmeters (Victron,
+  Envoy, Tibber, Zappi, net, zon, accu) tellen niet mee
+- Gokken met zekerheid: elke gok krijgt "waarschijnlijk" (groen), "misschien" of "gok", gerekend op
+  vermogen, duur en hoe vaak per dag. Meer apparaten in de lijst (vriezer los van koelkast, boiler,
+  koffiezetapparaat, strijkijzer, airco/warmtepomp, waterpomp, afzuigkap, computer)
+- Heel vaak kort en klein op en neer (minder dan een minuut, onder 300 W, meer dan 40× per dag) staat
+  onderaan bij "Wat was dit?" als "Snel op en neer", met uitleg dat het meestal iets is dat bijregelt
+  (pomp, ventilator, thermostaat). Het blijft gewoon te benoemen
 ## 0.2.65
 - Nieuw tabblad **Apparaten**: herkent apparaten uit het huisverbruik per fase. De Victron GX stuurt via
   MQTT ongeveer elke seconde het verbruik per fase (accu zit daar niet in). Een sprong naar een nieuw,

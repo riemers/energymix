@@ -18,6 +18,7 @@ vermogenssprong van de Zappi worden weggelaten.
 from __future__ import annotations
 
 import math
+import re
 import sqlite3
 import time
 from collections import deque
@@ -36,6 +37,8 @@ CREATE TABLE IF NOT EXISTS appl_labels (
     ignore INTEGER DEFAULT 0, created TEXT
 );
 -- Per dag en fase: gemeten huisverbruik (kWh, zonder auto) en het laagste nachtniveau (W)
+-- Stappen die samenvielen met een sprong van een stroommeter (stekker/schakelaar) in HA
+CREATE TABLE IF NOT EXISTS appl_plug_hits (eid TEXT, name TEXT, phase INTEGER, watts REAL, t REAL);
 CREATE TABLE IF NOT EXISTS appl_daily (day TEXT, phase INTEGER, kwh REAL, seconds REAL, night_min_w REAL,
     PRIMARY KEY (day, phase));
 """
@@ -52,6 +55,10 @@ CAR_STEP_W = 300.0
 CLUSTER_DAYS = 30
 MIN_CLUSTER = 3  # pas vanaf zoveel keer een patroon
 STATS_DAYS = 7
+PLUG_MIN_W = 25.0  # kleinere sprongen van een stekker negeren
+PLUG_WINDOW = (-20.0, 45.0)  # stekkers melden vaak een paar seconden later
+PLUG_MATCH = 0.30  # sprong van de stekker binnen 30 % (+15 W) van de stap
+PLUG_LEARN_N = 2  # zo vaak samen gezien: naam vastleggen
 NIGHT_HOURS = (1, 5)  # lokaal, voor het sluipverbruik
 BUCKET_S = 300  # 5 minuten gemiddeld voor het nachtniveau
 
@@ -68,6 +75,8 @@ class Step:
     delta: float
     peak: float  # hoogste waarde tijdens de overgang boven het oude niveau (inschakelpiek)
     car: bool = False
+    source: str | None = None  # stroommeter in HA die op hetzelfde moment versprong
+    source_name: str | None = None
 
 
 @dataclass
@@ -162,42 +171,85 @@ class Rule:
     per_day: tuple[float, float] = (0, 1e9)
 
 
+# Typische vermogens, duur per keer en hoe vaak per dag (uit o.a. UK-DALE/REFIT-metingen en fabrieksopgaven)
 RULES = [
-    Rule("Koelkast / vriezer", "🧊", (50, 220), (4, 60), (6, 1e9)),
-    Rule("Waterkoker", "☕", (1700, 3200), (0.7, 7)),
-    Rule("Magnetron", "🍲", (700, 1600), (0.3, 15)),
+    Rule("Koelkast", "🧊", (50, 160), (6, 35), (10, 1e9)),
+    Rule("Vriezer", "🧊", (70, 220), (12, 70), (6, 40)),
+    Rule("Waterkoker", "☕", (1700, 3200), (0.7, 7), (0, 12)),
+    Rule("Koffiezetapparaat", "☕", (900, 1600), (0.3, 8), (0, 15)),
+    Rule("Magnetron", "🍲", (700, 1600), (0.3, 15), (0, 10)),
     Rule("Wasmachine (verwarmen)", "👕", (1700, 2500), (5, 35), (0, 3)),
     Rule("Vaatwasser (verwarmen)", "🍽️", (1700, 2500), (8, 40), (0, 3)),
     Rule("Oven", "🔥", (1800, 3600), (15, 120), (0, 3)),
-    Rule("Droger", "🌀", (400, 1000), (40, 180), (0, 3)),
+    Rule("Oven (thermostaat)", "🔥", (1800, 3600), (0.5, 4), (0, 40)),
+    Rule("Droger (warmtepomp)", "🌀", (400, 1000), (40, 180), (0, 3)),
     Rule("Droger (condens)", "🌀", (2000, 2800), (5, 90), (0, 3)),
-    Rule("Föhn", "💨", (1000, 2200), (1, 12)),
-    Rule("Inductie / kookplaat", "🍳", (1000, 3700), (2, 60)),
+    Rule("Elektrische boiler", "🚿", (1200, 3000), (20, 240), (0, 6)),
+    Rule("Föhn", "💨", (1000, 2200), (1, 12), (0, 4)),
+    Rule("Strijkijzer", "👔", (1000, 2400), (0.2, 2), (0, 60)),
+    Rule("Inductie / kookplaat", "🍳", (1000, 3700), (2, 60), (0, 10)),
     Rule("Stofzuiger", "🧹", (500, 1500), (2, 30), (0, 3)),
+    Rule("Afzuigkap", "🌬️", (80, 300), (5, 60), (0, 4)),
     Rule("CV-pomp / ketel", "♨️", (30, 120), (5, 240), (2, 1e9)),
+    Rule("Airco / warmtepomp", "❄️", (300, 2500), (10, 300), (0, 20)),
+    Rule("Waterpomp / hydrofoor", "💧", (300, 1200), (0.2, 5), (0, 100)),
     Rule("Verlichting / tv", "💡", (30, 250), (30, 600), (0, 6)),
+    Rule("Computer / spelcomputer", "🖥️", (60, 400), (30, 600), (0, 4)),
 ]
 
 
+def _fit(v: float, lo: float, hi: float, width: float = 0.35) -> float:
+    """1 binnen het bereik, daarbuiten zachtjes minder (log-schaal)."""
+    if v <= 0:
+        return 0.0
+    if lo <= v <= hi:
+        # midden van het bereik past beter dan de rand
+        c = math.sqrt(lo * hi)
+        half = math.log(hi / c) or 1.0
+        return 1.0 - 0.3 * abs(math.log(v / c)) / half
+    d = math.log(lo / v) if v < lo else math.log(v / hi)
+    return math.exp(-((d / width) ** 2))
+
+
 def guesses(watts: float, dur_s: float, per_day: float) -> list[dict]:
+    """Beste gokken met zekerheid: "waarschijnlijk", "misschien" of "gok"."""
     m = dur_s / 60
-    out = []
+    scored = []
     for r in RULES:
-        if r.w[0] <= watts <= r.w[1] and r.dur_min[0] <= m <= r.dur_min[1] and r.per_day[0] <= per_day <= r.per_day[1]:
-            out.append({"name": r.name, "icon": r.icon})
-    return out[:3]
+        f = _fit(watts, *r.w) * _fit(m, *r.dur_min, width=0.6)
+        if per_day > 0:
+            f *= _fit(per_day, max(r.per_day[0], 0.01), r.per_day[1], width=0.8) if r.per_day[0] > 0 else (
+                _fit(per_day, 0.01, r.per_day[1], width=0.8))
+        if f >= 0.15:
+            scored.append((f, r))
+    scored.sort(key=lambda x: -x[0])
+    out = []
+    for f, r in scored[:3]:
+        nxt = next((x[0] for x in scored if x[1] is not r), 0.0)
+        sure = ("waarschijnlijk" if r is scored[0][1] and f >= 0.6 and f - nxt >= 0.1
+                else "misschien" if f >= 0.45 else "gok")
+        out.append({"name": r.name, "icon": r.icon, "score": round(f, 2), "sure": sure})
+    return out
+
+
+def clean_name(name: str) -> str:
+    """"Huis Keuken Koelkast Power" -> "Huis Keuken Koelkast"."""
+    n = re.sub(r"(\s+(switch[ _]?\d+|pm))?\s+(power|vermogen)$", "", (name or "").strip(), flags=re.I)
+    return n.strip() or name
 
 
 def icon_for(name: str) -> str:
     low = name.lower()
+    for k, ic in (("koel", "🧊"), ("vries", "🧊"), ("was", "👕"), ("vaat", "🍽️"), ("droog", "🌀"), ("oven", "🔥"),
+                  ("kook", "🍳"), ("pomp", "♨️"), ("lamp", "💡"), ("tv", "📺"), ("pc", "🖥️"), ("computer", "🖥️"),
+                  ("koffie", "☕"), ("aquarium", "🐠"), ("airco", "❄️"), ("server", "🖥️"),
+                  ("boiler", "🚿"), ("waterkoker", "☕"), ("magnetron", "🍲"), ("föhn", "💨"), ("strijk", "👔"),
+                  ("ventilat", "🌬️"), ("rolluik", "🪟"), ("zonnewering", "🪟")):
+        if k in low:
+            return ic
     for r in RULES:
         if r.name.split()[0].lower() in low:
             return r.icon
-    for k, ic in (("koel", "🧊"), ("vries", "🧊"), ("was", "👕"), ("vaat", "🍽️"), ("droog", "🌀"), ("oven", "🔥"),
-                  ("kook", "🍳"), ("pomp", "♨️"), ("lamp", "💡"), ("tv", "📺"), ("pc", "🖥️"), ("computer", "🖥️"),
-                  ("koffie", "☕"), ("aquarium", "🐠"), ("airco", "❄️"), ("server", "🖥️")):
-        if k in low:
-            return ic
     return "🔌"
 
 
@@ -265,8 +317,50 @@ class Appliances:
         self.zappi: deque = deque(maxlen=200)  # (t, W)
         self._bucket: dict[int, list[float]] = {}  # fase -> [start, energie Ws, seconden]
         self._cache: tuple[float, dict] | None = None
+        self.plug_last: dict[str, float] = {}
+        self.plug_jumps: deque = deque(maxlen=300)  # (t, eid, naam, sprong W)
+        have = {r[1] for r in self.db.execute("PRAGMA table_info(appl_labels)")}
+        if "source" not in have:
+            self.db.execute("ALTER TABLE appl_labels ADD COLUMN source TEXT")
+            self.db.commit()
 
     # ------------------------------------------------------------ invoer
+    def plug_w(self, eid: str, name: str, w: float | None, t: float | None = None) -> None:
+        """Een stroommeter in HA (stekker, schakelaar met meting) meldt een nieuwe waarde."""
+        if w is None:
+            return
+        t = time.time() if t is None else t
+        prev = self.plug_last.get(eid)
+        self.plug_last[eid] = w
+        if prev is not None and abs(w - prev) >= PLUG_MIN_W:
+            self.plug_jumps.append((t, eid, clean_name(name), w - prev))
+
+    def _plug_match(self, s: Step) -> tuple[str, str] | None:
+        best, bd = None, None
+        for t, eid, name, d in self.plug_jumps:
+            if not (PLUG_WINDOW[0] <= t - s.t <= PLUG_WINDOW[1]) or (d > 0) != (s.delta > 0):
+                continue
+            diff = abs(abs(d) - abs(s.delta))
+            if diff <= PLUG_MATCH * abs(s.delta) + 15 and (bd is None or diff < bd):
+                best, bd = (eid, name), diff
+        return best
+
+    def _learn_plug(self, s: Step) -> None:
+        self.db.execute("INSERT INTO appl_plug_hits VALUES (?,?,?,?,?)",
+                        (s.source, s.source_name, s.phase, abs(s.delta), s.t))
+        ws = [r[0] for r in self.db.execute(
+            "SELECT watts FROM appl_plug_hits WHERE eid = ? AND phase = ? ORDER BY t DESC LIMIT 20", (s.source, s.phase))]
+        if len(ws) >= PLUG_LEARN_N:
+            w = median(ws)
+            row = self.db.execute("SELECT id FROM appl_labels WHERE source = ? AND phase = ?", (s.source, s.phase)).fetchone()
+            if row:
+                self.db.execute("UPDATE appl_labels SET watts = ? WHERE id = ?", (w, row[0]))
+            elif not self.db.execute("SELECT 1 FROM appl_labels WHERE source = ? AND ignore = 1", (s.source,)).fetchone():
+                name = s.source_name or s.source
+                self.add_label(name, s.phase, w, 0, source=s.source)
+        self.db.commit()
+        self._cache = None
+
     def zappi_w(self, t: float, w: float | None) -> None:
         if w is not None:
             self.zappi.append((t, w))
@@ -305,6 +399,11 @@ class Appliances:
                 keep.append(s)
                 continue
             s.car = abs(s.delta) >= CAR_STEP_W and self._zappi_jump(s.t, s.delta)
+            if not s.car:
+                m = self._plug_match(s)
+                if m:
+                    s.source, s.source_name = m
+                    self._learn_plug(s)
             self.recent.append(s)
             if s.car:
                 continue
@@ -354,12 +453,12 @@ class Appliances:
         return list(self.db.execute("SELECT * FROM appl_labels ORDER BY id"))
 
     def add_label(self, name: str, phase: int, watts: float, dur_s: float, ignore: bool = False,
-                  icon: str | None = None) -> int:
+                  icon: str | None = None, source: str | None = None) -> int:
         name = (name or "").strip()[:60] or ("Negeren" if ignore else "Apparaat")
         cur = self.db.execute(
-            "INSERT INTO appl_labels (name, icon, phase, watts, dur_s, ignore, created) VALUES (?,?,?,?,?,?,?)",
+            "INSERT INTO appl_labels (name, icon, phase, watts, dur_s, ignore, created, source) VALUES (?,?,?,?,?,?,?,?)",
             (name, icon or icon_for(name), int(phase), float(watts), float(dur_s), 1 if ignore else 0,
-             datetime.now(timezone.utc).isoformat()))
+             datetime.now(timezone.utc).isoformat(), source))
         self.db.commit()
         self._cache = None
         return int(cur.lastrowid)
@@ -433,13 +532,13 @@ class Appliances:
                 rest.append(e)
                 continue
             n = named.setdefault(lb["name"], {"name": lb["name"], "icon": lb["icon"], "ignore": bool(lb["ignore"]),
-                                              "label_ids": set(), "_ev": []})
+                                              "label_ids": set(), "_ev": [], "source": lb["source"]})
             n["label_ids"].add(lb["id"])
             n["_ev"].append(e)
         # namen zonder recente gebeurtenissen toch tonen
         for lb in labels:
             named.setdefault(lb["name"], {"name": lb["name"], "icon": lb["icon"], "ignore": bool(lb["ignore"]),
-                                          "label_ids": set(), "_ev": []})["label_ids"].add(lb["id"])
+                                          "label_ids": set(), "_ev": [], "source": lb["source"]})["label_ids"].add(lb["id"])
         appliances, ignored = [], []
         for n in named.values():
             ev = n.pop("_ev")
@@ -449,14 +548,18 @@ class Appliances:
             (ignored if n["ignore"] else appliances).append(n)
         appliances.sort(key=lambda a: -(a["kwh_day"] or 0))
 
-        unknown = []
+        unknown, flicker = [], []
         for g in cluster(rest):
             if len(g["events"]) < MIN_CLUSTER:
                 continue
             d = describe(g["events"])
             d.update(phase=g["phase"], key={"phase": g["phase"], "watts": round(g["watts"]), "dur_s": round(g["dur_s"])},
                      guesses=guesses(d["watts"], d["dur_s"], d["per_day"]))
-            unknown.append(d)
+            # Heel vaak kort en klein op en neer: regelend apparaat of meetruis, geen los apparaat
+            if d["dur_s"] < 60 and d["watts"] < 300 and d["per_day"] > 40:
+                flicker.append(d)
+            else:
+                unknown.append(d)
         unknown.sort(key=lambda u: -(u["kwh_day"] * 3 + u["per_day"] * 0.01 + u["count"] * 0.001))
 
         # Huisverbruik en sluipverbruik (laatste STATS_DAYS dagen)
@@ -473,6 +576,8 @@ class Appliances:
         base_w = sum(b for b in base if b is not None) if any(b is not None for b in base) else None
         out = {
             "appliances": appliances, "ignored": ignored, "unknown": unknown[:8], "unknown_total": len(unknown),
+            "flicker": sorted(flicker, key=lambda f: -f["per_day"])[:5],
+            "plugs_learned": self.db.execute("SELECT COUNT(DISTINCT eid) FROM appl_plug_hits").fetchone()[0],
             "events_total": self.db.execute("SELECT COUNT(*) AS n FROM appl_events").fetchone()["n"],
             "first_event": first, "days_seen": round(days_seen, 2),
             "house_kwh_day": round(house_kwh_day, 2) if house_kwh_day is not None else None,
@@ -488,7 +593,7 @@ class Appliances:
         for s in list(self.recent)[-15:][::-1]:
             lb = None if s.car else self.match_label(s.phase, abs(s.delta), 0, labels)
             recent.append({"t": s.t, "phase": s.phase, "delta": round(s.delta), "car": s.car,
-                           "name": lb["name"] if lb else None})
+                           "name": s.source_name or (lb["name"] if lb else None), "source": s.source})
         live = []
         for p in (1, 2, 3):
             v = self.last_w.get(p)
