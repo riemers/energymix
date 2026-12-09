@@ -507,3 +507,51 @@ export interface HindsightList {
   days: HindsightDay[];
   pending: number;
 }
+
+export interface ApplianceItem {
+  name: string;
+  icon: string;
+  ignore: boolean;
+  label_ids: number[];
+  watts: number | null;
+  peak: number | null;
+  dur_s: number | null;
+  count: number;
+  per_day: number;
+  kwh_day: number;
+  hours: [number, number] | null;
+  last: number | null;
+  phases: number[];
+}
+
+export interface UnknownPattern {
+  phase: number;
+  key: { phase: number; watts: number; dur_s: number };
+  watts: number;
+  peak: number;
+  dur_s: number;
+  count: number;
+  per_day: number;
+  kwh_day: number;
+  hours: [number, number] | null;
+  last: number;
+  guesses: { name: string; icon: string }[];
+}
+
+export interface Appliances {
+  appliances: ApplianceItem[];
+  ignored: ApplianceItem[];
+  unknown: UnknownPattern[];
+  unknown_total: number;
+  events_total: number;
+  first_event: number | null;
+  days_seen: number;
+  house_kwh_day: number | null;
+  baseline: { watts: number | null; per_phase: (number | null)[]; kwh_day: number | null };
+  live_w: (number | null)[];
+  rate_hz: (number | null)[];
+  recent: { t: number; phase: number; delta: number; car: boolean; name: string | null }[];
+  open: { phase: number; t: number; watts: number }[];
+  price: number | null;
+  victron_connected: boolean;
+}

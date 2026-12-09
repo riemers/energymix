@@ -212,6 +212,30 @@ def create_app(engine: Engine) -> web.Application:
         body["today"] = today.isoformat()
         return web.json_response(body)
 
+    async def appliances(_req: web.Request) -> web.Response:
+        body = engine.appliances.summary()
+        prices = [p.price for p in engine.store.price_history(8)]
+        prices.sort()
+        body["price"] = prices[len(prices) // 2] if prices else None  # mediaan afgelopen week, €/kWh
+        body["victron_connected"] = engine.victron.connected
+        return web.json_response(body)
+
+    async def appliances_label(req: web.Request) -> web.Response:
+        b = await req.json()
+        act = b.get("action", "add")
+        a = engine.appliances
+        if act == "add":
+            a.add_label(str(b.get("name", "")), int(b.get("phase", 0)), float(b["watts"]), float(b.get("dur_s", 0)),
+                        ignore=bool(b.get("ignore")))
+        elif act == "delete":
+            for i in b.get("label_ids", []):
+                a.delete_label(int(i))
+        elif act == "rename":
+            a.rename_by_name(str(b.get("old", "")), str(b.get("name", "")))
+        else:
+            raise web.HTTPBadRequest(text="onbekende actie")
+        return await appliances(req)
+
     async def hindsight(req: web.Request) -> web.Response:
         from .hindsight import day_hindsight, history
         from .planner import floor_pct
@@ -331,6 +355,8 @@ def create_app(engine: Engine) -> web.Application:
     app.router.add_get("/api/stats", stats)
     app.router.add_get("/api/review", review)
     app.router.add_get("/api/hindsight", hindsight)
+    app.router.add_get("/api/appliances", appliances)
+    app.router.add_post("/api/appliances/label", appliances_label)
     app.router.add_post("/api/replan", replan)
     app.router.add_get("/api/settings", get_settings)
     app.router.add_post("/api/settings", post_settings)

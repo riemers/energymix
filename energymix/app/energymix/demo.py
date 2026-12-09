@@ -158,6 +158,57 @@ async def main() -> None:
                                  battery_w=bw, house_w=500 + 400 * (17 <= h <= 22), zappi_w=0,
                                  inverter_ac_w=(bw / 0.93 if bw > 0 else bw * 0.92) + 40 + 30 * math.sin(t.day))
 
+        # Apparaten: een week nep-gebeurtenissen, koelkast en waterkoker al benoemd
+        ap = engine.appliances
+        if not ap.events(0):
+            import time as _time
+            rnd = random.Random(3)
+            now_s = _time.time()
+            for d in range(7):
+                day0 = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0).timestamp() - d * 86400
+                t = day0
+                while t < day0 + 86400 and t < now_s:
+                    ap._save_raw(2, t, t + rnd.uniform(15, 21) * 60, rnd.uniform(102, 118), 340)
+                    t += rnd.uniform(35, 42) * 60
+                for h in (7.4, 20.1):
+                    t = day0 + h * 3600 + rnd.uniform(-900, 900)
+                    if t < now_s:
+                        ap._save_raw(3, t, t + rnd.uniform(150, 200), rnd.uniform(2120, 2190), 2190)
+                t = day0 + 18.4 * 3600 + rnd.uniform(-1500, 1500)
+                if t < now_s:
+                    ap._save_raw(1, t, t + rnd.uniform(45, 62) * 60, rnd.uniform(1760, 1840), 1840)
+                if d in (1, 3, 5):
+                    t = day0 + 10 * 3600
+                    ap._save_raw(1, t, t + rnd.uniform(14, 19) * 60, rnd.uniform(2050, 2150), 2150)
+                for k in range(4):
+                    t = day0 + rnd.uniform(16, 23) * 3600
+                    if t < now_s:
+                        ap._save_raw(2, t, t + rnd.uniform(25, 40), rnd.uniform(1150, 1250), 1250)
+                dd = datetime.fromtimestamp(day0, tz).date().isoformat()
+                if d:
+                    for ph, kwh, nm in ((1, 4.1, 38), (2, 3.6, 41), (3, 2.2, 14)):
+                        store.db.execute("INSERT OR REPLACE INTO appl_daily VALUES (?,?,?,?,?)", (dd, ph, kwh, 86400, nm))
+            store.db.commit()
+            ap.add_label("Koelkast", 2, 110, 18 * 60)
+            ap.add_label("Waterkoker", 3, 2150, 170)
+            ap.add_label("Wasmachine", 1, 2100, 16 * 60)
+
+        async def consumption():
+            import json as _json
+            lv = [180.0, 150.0, 70.0]
+            k = 0
+            while True:
+                k += 1
+                if k % 40 == 0:
+                    lv[2] = 70.0 + (2150 if lv[2] < 1000 else 0)
+                for i, w in enumerate(lv):
+                    engine.victron.handle(f"N/demo/system/0/Ac/Consumption/L{i + 1}/Power",
+                                          _json.dumps({"value": w + random.uniform(-5, 5)}).encode())
+                await asyncio.sleep(1)
+
+        asyncio.create_task(consumption())
+        engine.victron.connected = True
+
         async def wiggle():
             while True:
                 s = engine.ha.states

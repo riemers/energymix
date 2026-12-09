@@ -1,0 +1,114 @@
+import random
+import sqlite3
+from zoneinfo import ZoneInfo
+
+from energymix.appliances import Appliances, Pairer, StepDetector, cluster, Event, guesses
+
+TZ = ZoneInfo("Europe/Amsterdam")
+T0 = 1765000000.0  # begin december 2025
+
+
+def run(signal, phase=1):
+    d, p = StepDetector(phase), Pairer()
+    steps, events = [], []
+    for t, w in signal:
+        s = d.feed(t, w)
+        if s:
+            steps.append(s)
+            e = p.feed(s)
+            if e:
+                events.append(e)
+    return steps, events
+
+
+def sig(base, blocks, seconds, noise=6, seed=1, spikes=False):
+    """blocks: (start_s, end_s, watts)"""
+    rnd = random.Random(seed)
+    out = []
+    for i in range(seconds):
+        w = base + sum(b[2] for b in blocks if b[0] <= i < b[1]) + rnd.uniform(-noise, noise)
+        if spikes and i % 97 == 0:
+            w += 400  # korte piek van de regelaar
+        out.append((T0 + i, w))
+    return out
+
+
+def test_kettle_step_and_pair():
+    steps, events = run(sig(90, [(100, 280, 2150)], 600))
+    assert len(steps) == 2 and all(abs(abs(s.delta) - 2150) < 40 for s in steps)
+    assert len(events) == 1
+    e = events[0]
+    assert abs(e.watts - 2150) < 40 and abs(e.dur_s - 180) <= 3
+
+
+def test_short_spikes_are_not_steps():
+    steps, _ = run(sig(90, [], 1200, spikes=True))
+    assert steps == []
+
+
+def test_overlapping_loads_pair_correctly():
+    # koelkast 110 W aan, waterkoker 2 kW erdoorheen, koelkast weer uit
+    steps, events = run(sig(80, [(50, 1250, 110), (300, 480, 2000)], 1500))
+    ws = sorted(round(e.watts, -1) for e in events)
+    assert ws == [110, 2000]
+
+
+def test_cluster_and_guess():
+    evs = [Event(2, T0 + i * 3000, T0 + i * 3000 + 1000 + (i % 3) * 60, 105 + i % 7, 110) for i in range(20)]
+    evs += [Event(3, T0 + i * 86400, T0 + i * 86400 + 170, 2200, 2200) for i in range(5)]
+    groups = cluster(evs)
+    assert sorted(len(g["events"]) for g in groups) == [5, 20]
+    assert any(g["name"].startswith("Koelkast") for g in guesses(108, 1050, 28))
+    assert any(g["name"] == "Waterkoker" for g in guesses(2200, 170, 1))
+
+
+def feed_all(a, signal, phase=1):
+    for t, w in signal:
+        a.feed(phase, w, t)
+
+
+def test_manager_label_and_summary():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    a = Appliances(db, TZ)
+    # 4 keer een waterkoker op L3 in een paar uur
+    for k in range(4):
+        feed_all(a, [(t + k * 3600, w) for t, w in sig(70, [(100, 280, 2150)], 900, seed=k)], phase=3)
+    feed_all(a, [(T0 + 4 * 3600 + i, 70.0) for i in range(200)], phase=3)  # pending afronden
+    s = a.summary(now=T0 + 5 * 3600)
+    assert s["events_total"] == 4
+    assert len(s["unknown"]) == 1
+    u = s["unknown"][0]
+    assert u["phase"] == 3 and abs(u["watts"] - 2150) < 50
+    assert any(g["name"] == "Waterkoker" for g in u["guesses"])
+    a.add_label("Waterkoker", **u["key"])
+    s = a.summary(now=T0 + 5 * 3600 + 60)
+    assert s["unknown"] == []
+    assert s["appliances"][0]["name"] == "Waterkoker" and s["appliances"][0]["count"] == 4
+    assert s["appliances"][0]["icon"] == "☕"
+
+
+def test_car_steps_are_skipped():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    a = Appliances(db, TZ)
+    for i in range(0, 900, 5):
+        a.zappi_w(T0 + i, 3600.0 if 100 <= i < 700 else 0.0)
+    feed_all(a, sig(200, [(102, 702, 3600)], 900), phase=2)
+    assert all(s.car for s in a.recent)
+    assert db.execute("SELECT COUNT(*) FROM appl_events").fetchone()[0] == 0
+
+
+def test_night_baseline_and_energy():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    a = Appliances(db, TZ)
+    # 02:00-03:00 lokale tijd op een dag, 80 W
+    from datetime import datetime
+    start = datetime(2025, 12, 3, 2, 0, tzinfo=TZ).timestamp()
+    for i in range(3600):
+        a.feed(1, 80.0, start + i)
+    a.flush()
+    row = db.execute("SELECT * FROM appl_daily").fetchone()
+    assert abs(row["night_min_w"] - 80) < 1
+    assert abs(row["kwh"] - 0.08) < 0.002
