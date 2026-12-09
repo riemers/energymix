@@ -129,7 +129,7 @@ export default function Apparaten({ tz }: { tz: string }) {
         </Card>
 
         <Card title={<span className="text-amber-200">❓ Wat was dit?</span>} className="border-amber-300/20">
-          {data.unknown.length === 0 ? (
+          {data.unknown.length === 0 && data.flicker.length > 0 ? null : data.unknown.length === 0 ? (
             <p className="text-sm text-slate-400">
               {data.events_total < 20
                 ? `Nog aan het leren: ${data.events_total} keer iets aan en uit gezien. Na een dag of twee verschijnen hier de patronen die vaker terugkomen.`
@@ -145,21 +145,17 @@ export default function Apparaten({ tz }: { tz: string }) {
               )}
             </div>
           )}
-        </Card>
-
-        {data.flicker.length > 0 && (
-          <details className="card">
-            <summary className="cursor-pointer list-none text-[13px] text-slate-400 [&::-webkit-details-marker]:hidden">
-              ▸ Snel op-en-neer ({data.flicker.length}): waarschijnlijk een regelend apparaat, geen los apparaat
-            </summary>
-            <div className="mt-3 grid gap-3">
-              <p className="text-xs text-slate-500">Heel vaak kort (minder dan een minuut) en klein. Dat is meestal iets dat zijn vermogen bijregelt (pomp, ventilator, verwarming op thermostaat) of meetruis. Weet je wat het is, geef het dan toch een naam.</p>
+          {data.flicker.length > 0 && (
+            <div className="mt-4 grid gap-3">
+              <div className="text-[13px] text-slate-300">
+                Snel op en neer <span className="text-slate-500">· kort (minder dan een minuut), klein en heel vaak. Meestal iets dat bijregelt: pomp, ventilator, verwarming op thermostaat. Ook dat is iets, dus geef het gerust een naam.</span>
+              </div>
               {data.flicker.map((u) => (
                 <UnknownCard key={`f-${u.key.phase}-${u.key.watts}-${u.key.dur_s}`} u={u} tz={tz} onAct={act} />
               ))}
             </div>
-          </details>
-        )}
+          )}
+        </Card>
 
         {data.ignored.length > 0 && (
           <details className="card">
