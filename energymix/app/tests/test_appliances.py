@@ -150,3 +150,33 @@ def test_flicker_is_separated():
         a._save_raw(3, T0 + i * 600, T0 + i * 600 + 17, 86, 90)
     s = a.summary(now=T0 + 200 * 600)
     assert s["unknown"] == [] and len(s["flicker"]) == 1
+
+
+def test_whole_house_meter_is_not_learned():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    a = Appliances(db, TZ)
+    eid = "sensor.power_usage"
+    a.plug_w(eid, "Power meter Current power usage", 560.0, T0)
+    for k in range(3):
+        base = T0 + k * 3600
+        a.plug_w(eid, "Power meter Current power usage", 670.0, base + 104)
+        a.plug_w(eid, "Power meter Current power usage", 560.0, base + 1204)
+        feed_all(a, [(t + k * 3600, w) for t, w in sig(150, [(100, 1200, 110)], 1500, seed=k)], phase=2)
+    feed_all(a, [(T0 + 3 * 3600 + i, 150.0) for i in range(200)], phase=2)
+    assert a.labels() == []
+
+
+def test_meter_jumping_on_two_phases_gets_blocked():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    a = Appliances(db, TZ)
+    eid = "sensor.groep"
+    a.plug_w(eid, "Groep", 0.0, T0)
+    for k, ph in enumerate((2, 3)):
+        base = T0 + k * 3600
+        a.plug_w(eid, "Groep", 112.0, base + 104)
+        a.plug_w(eid, "Groep", 0.0, base + 1204)
+        feed_all(a, [(t + k * 3600, w) for t, w in sig(150, [(100, 1200, 110)], 1500, seed=k)], phase=ph)
+        feed_all(a, [(base + 1500 + i, 150.0) for i in range(200)], phase=ph)
+    assert eid in a.blocked and a.labels() == []

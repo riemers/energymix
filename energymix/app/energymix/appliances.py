@@ -38,7 +38,9 @@ CREATE TABLE IF NOT EXISTS appl_labels (
 );
 -- Per dag en fase: gemeten huisverbruik (kWh, zonder auto) en het laagste nachtniveau (W)
 -- Stappen die samenvielen met een sprong van een stroommeter (stekker/schakelaar) in HA
-CREATE TABLE IF NOT EXISTS appl_plug_hits (eid TEXT, name TEXT, phase INTEGER, watts REAL, t REAL);
+CREATE TABLE IF NOT EXISTS appl_plug_hits (eid TEXT, name TEXT, phase INTEGER, watts REAL, t REAL, low REAL);
+-- Meters die bij stappen op meerdere fases meespringen: totaalmeters, geen apparaat
+CREATE TABLE IF NOT EXISTS appl_plug_block (eid TEXT PRIMARY KEY, reason TEXT);
 CREATE TABLE IF NOT EXISTS appl_daily (day TEXT, phase INTEGER, kwh REAL, seconds REAL, night_min_w REAL,
     PRIMARY KEY (day, phase));
 """
@@ -77,6 +79,7 @@ class Step:
     car: bool = False
     source: str | None = None  # stroommeter in HA die op hetzelfde moment versprong
     source_name: str | None = None
+    source_low: float | None = None
 
 
 @dataclass
@@ -322,32 +325,47 @@ class Appliances:
         have = {r[1] for r in self.db.execute("PRAGMA table_info(appl_labels)")}
         if "source" not in have:
             self.db.execute("ALTER TABLE appl_labels ADD COLUMN source TEXT")
-            self.db.commit()
+        hits = {r[1] for r in self.db.execute("PRAGMA table_info(appl_plug_hits)")}
+        if "low" not in hits:
+            # 0.2.66 leerde ook van totaalmeters (bv. een meter in de meterkast): opnieuw beginnen
+            self.db.execute("DELETE FROM appl_labels WHERE source IS NOT NULL")
+            self.db.execute("DROP TABLE appl_plug_hits")
+            self.db.executescript(SCHEMA)
+        self.db.commit()
+        self.blocked = {r[0] for r in self.db.execute("SELECT eid FROM appl_plug_block")}
 
     # ------------------------------------------------------------ invoer
     def plug_w(self, eid: str, name: str, w: float | None, t: float | None = None) -> None:
         """Een stroommeter in HA (stekker, schakelaar met meting) meldt een nieuwe waarde."""
-        if w is None:
+        if w is None or eid in self.blocked:
             return
         t = time.time() if t is None else t
         prev = self.plug_last.get(eid)
         self.plug_last[eid] = w
         if prev is not None and abs(w - prev) >= PLUG_MIN_W:
-            self.plug_jumps.append((t, eid, clean_name(name), w - prev))
+            # low: de "uit"-kant van de sprong; bij een apparaatstekker is die (bijna) 0
+            self.plug_jumps.append((t, eid, clean_name(name), w - prev, min(w, prev)))
 
     def _plug_match(self, s: Step) -> tuple[str, str] | None:
         best, bd = None, None
-        for t, eid, name, d in self.plug_jumps:
+        for t, eid, name, d, low in self.plug_jumps:
             if not (PLUG_WINDOW[0] <= t - s.t <= PLUG_WINDOW[1]) or (d > 0) != (s.delta > 0):
                 continue
+            if eid in self.blocked or low > max(30.0, 0.5 * abs(s.delta)):
+                continue  # meter die meer meet dan dit ene apparaat (groep of hele huis)
             diff = abs(abs(d) - abs(s.delta))
             if diff <= PLUG_MATCH * abs(s.delta) + 15 and (bd is None or diff < bd):
-                best, bd = (eid, name), diff
+                best, bd = (eid, name, low), diff
         return best
 
     def _learn_plug(self, s: Step) -> None:
-        self.db.execute("INSERT INTO appl_plug_hits VALUES (?,?,?,?,?)",
-                        (s.source, s.source_name, s.phase, abs(s.delta), s.t))
+        self.db.execute("INSERT INTO appl_plug_hits (eid, name, phase, watts, t, low) VALUES (?,?,?,?,?,?)",
+                        (s.source, s.source_name, s.phase, abs(s.delta), s.t, s.source_low))
+        phases = {r[0] for r in self.db.execute("SELECT DISTINCT phase FROM appl_plug_hits WHERE eid = ?", (s.source,))}
+        if len(phases) >= 2:
+            # één apparaat zit op één fase; springt hij mee op meerdere fases, dan meet hij een groep of het huis
+            self.block_plug(s.source, "springt mee op meerdere fases")
+            return
         ws = [r[0] for r in self.db.execute(
             "SELECT watts FROM appl_plug_hits WHERE eid = ? AND phase = ? ORDER BY t DESC LIMIT 20", (s.source, s.phase))]
         if len(ws) >= PLUG_LEARN_N:
@@ -358,6 +376,14 @@ class Appliances:
             elif not self.db.execute("SELECT 1 FROM appl_labels WHERE source = ? AND ignore = 1", (s.source,)).fetchone():
                 name = s.source_name or s.source
                 self.add_label(name, s.phase, w, 0, source=s.source)
+        self.db.commit()
+        self._cache = None
+
+    def block_plug(self, eid: str, reason: str) -> None:
+        self.blocked.add(eid)
+        self.db.execute("INSERT OR REPLACE INTO appl_plug_block VALUES (?,?)", (eid, reason))
+        self.db.execute("DELETE FROM appl_labels WHERE source = ?", (eid,))
+        self.db.execute("DELETE FROM appl_plug_hits WHERE eid = ?", (eid,))
         self.db.commit()
         self._cache = None
 
@@ -402,7 +428,7 @@ class Appliances:
             if not s.car:
                 m = self._plug_match(s)
                 if m:
-                    s.source, s.source_name = m
+                    s.source, s.source_name, s.source_low = m
                     self._learn_plug(s)
             self.recent.append(s)
             if s.car:

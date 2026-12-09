@@ -1,5 +1,5 @@
 name: Energymix
-version: "0.2.66"
+version: "0.2.67"
 slug: energymix
 description: Energieplanner op basis van Tibber-prijzen voor Victron, zonnepanelen en Zappi
 url: https://github.com/riemers/energymix
