@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.69
+- De fase van een stekker werd niet gevonden. Stekkers melden ongeveer elke 10 s en in stapjes: de
+  koelkast gaat 0 → 801 (inschakelpiek) → 55 → 49 W, en uit via 49 → 23 → 0. Er werd naar één losse
+  sprong gezocht die even groot is als de stap op de fase, en die is er dan nooit. Nu vergelijkt hij de
+  stand van de stekker vlak vóór de stap met de stand een minuut erna
+- Een toevallige samenloop op een andere fase blokkeert een stekker niet meer: pas als hij vaak (min. 3x en
+  30%) op een tweede fase meespringt telt hij als groep/totaalmeter. Anders geldt de fase waar hij het
+  vaakst bij hoort
 ## 0.2.68
 - Apparaten met een eigen stroommeter in Home Assistant (slimme stekkers en schakelaars met meting:
   koelkast, vriezer, wasmachine, droger, airco, koffie, lampen, ...) staan nu meteen in de lijst met
