@@ -554,6 +554,7 @@ export interface Appliances {
   unknown: UnknownPattern[];
   unknown_total: number;
   flicker: UnknownPattern[];
+  metered: Metered[];
   plugs_learned: number;
   events_total: number;
   first_event: number | null;
@@ -566,4 +567,15 @@ export interface Appliances {
   open: { phase: number; t: number; watts: number }[];
   price: number | null;
   victron_connected: boolean;
+}
+
+export interface Metered {
+  eid: string;
+  name: string;
+  icon: string;
+  now_w: number | null;
+  kwh_today: number;
+  kwh_day: number;
+  phase: number | null;
+  days: number;
 }

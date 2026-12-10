@@ -42,7 +42,8 @@ PRICE_RETRY_AFTER_13 = 60  # s tussen pogingen zolang de prijzen van morgen ontb
 PLUG_EXCLUDE = ("victron", "envoy", "tibber", "zappi", "myenergi", "energymix", "inverter", "grid", "netto", "net_",
                 "solar", "zon", "pv", "battery", "accu", "verbruik", "consumption", "production", "p1", "dsmr",
                 "phase", "fase", "total", "totaal", "average", "max_power", "min_power", "forecast", "estimated",
-                "power_usage", "power meter", "house_power", "home_power")
+                "power_usage", "power meter", "house_power", "home_power", "charger", "laadpaal")
+PLUG_BACKFILL_DAYS = 7
 
 
 class Engine:
@@ -118,6 +119,50 @@ class Engine:
             return False
         low = (entity_id + " " + str(attrs.get("friendly_name", ""))).lower()
         return not any(k in low for k in PLUG_EXCLUDE)
+
+    async def _plugs_init(self) -> None:
+        """Alle stroommeters van apparaten meteen tonen, met hun verbruik van de afgelopen week uit HA."""
+        await self.ha.connected.wait()
+        now = time.time()
+        plugs = []
+        for eid, st in list(self.ha.states.items()):
+            if not self._plug_candidate(eid, st):
+                continue
+            attrs = st.get("attributes") or {}
+            try:
+                w = float(st.get("state"))
+                if str(attrs.get("unit_of_measurement", "")).lower() == "kw":
+                    w *= 1000
+            except (TypeError, ValueError):
+                w = None
+            self.appliances.plug_seen(eid, str(attrs.get("friendly_name") or eid), w, now)
+            plugs.append(eid)
+        log.info("Apparaten: %d stroommeters gevonden", len(plugs))
+        start = datetime.fromtimestamp(now - PLUG_BACKFILL_DAYS * 86400, timezone.utc).isoformat()
+        for eid in plugs:
+            if self.appliances.has_plug_history(eid):
+                continue
+            try:
+                res = await self.ha._call({
+                    "type": "history/history_during_period", "start_time": start, "entity_ids": [eid],
+                    "minimal_response": True, "no_attributes": True, "significant_changes_only": False,
+                })
+            except Exception as e:  # noqa: BLE001
+                log.debug("Geschiedenis %s niet op te halen: %s", eid, e)
+                continue
+            unit = str(self.ha.attributes(eid).get("unit_of_measurement", "")).lower()
+            pts = []
+            for row in (res or {}).get(eid, []):
+                try:
+                    w = float(row.get("s"))
+                except (TypeError, ValueError):
+                    continue
+                t = row.get("lu") or row.get("lc")
+                if isinstance(t, (int, float)):
+                    pts.append((float(t), w * (1000 if unit == "kw" else 1)))
+            if pts:
+                self.appliances.backfill_plug(eid, pts, now)
+            await asyncio.sleep(0.2)
 
     def _on_ha_change(self, entity_id: str, _new: dict) -> None:
         if self._plug_candidate(entity_id, _new):
@@ -537,6 +582,7 @@ class Engine:
             await asyncio.wait_for(self.ha.connected.wait(), 20)
         except asyncio.TimeoutError:
             log.warning("HA nog niet verbonden, plan toch")
+        asyncio.create_task(self._plugs_init())
         while True:
             try:
                 await self.cycle()

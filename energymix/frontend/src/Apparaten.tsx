@@ -84,11 +84,13 @@ export default function Apparaten({ tz }: { tz: string }) {
 
   if (!data) return <Card>{err ?? "laden…"}</Card>;
 
-  const known = data.appliances.reduce((s, a) => s + (a.kwh_day || 0), 0);
+  const big = data.metered.filter((m) => m.kwh_day >= 0.02 || (m.now_w ?? 0) >= 2);
+  const small = data.metered.filter((m) => !big.includes(m));
+  const known = data.appliances.reduce((s, a) => s + (a.kwh_day || 0), 0) + data.metered.reduce((s, m) => s + m.kwh_day, 0);
   const base = data.baseline.kwh_day ?? 0;
   const other = data.house_kwh_day != null ? Math.max(0, data.house_kwh_day - known - base) : null;
   // balkjes ten opzichte van de grootste regel
-  const top = Math.max(0.01, base, other ?? 0, ...data.appliances.map((a) => a.kwh_day || 0));
+  const top = Math.max(0.01, base, other ?? 0, ...data.appliances.map((a) => a.kwh_day || 0), ...data.metered.map((m) => m.kwh_day));
   const share = (kwh: number) => Math.min(100, (kwh / top) * 100);
   const perMonth = (kwh: number) => (data.price != null ? `€${Math.round(kwh * 30 * data.price)}/mnd` : "");
 
@@ -103,13 +105,19 @@ export default function Apparaten({ tz }: { tz: string }) {
         )}
 
         <Card title={<>Herkende apparaten <span className="text-slate-500">· gemiddeld per dag, afgelopen week · auto en accu niet meegeteld</span></>}>
-          {data.appliances.length === 0 && (
+          {data.appliances.length === 0 && data.metered.length === 0 && (
             <p className="py-2 text-sm text-slate-400">
               Nog niets benoemd. Hieronder bij <b className="text-amber-200">Wat was dit?</b> geef je een patroon een naam, of rechts bij
               <b className="text-slate-200"> Zojuist</b>: zet bijvoorbeeld de waterkoker aan en noem de stap die verschijnt.
             </p>
           )}
           <div className="divide-y divide-white/5">
+            {big.map((m) => (
+              <Row key={m.eid} icon={m.icon} name={m.name}
+                sub={`📡 eigen meter · nu ${kw(m.now_w)} · vandaag ${num(m.kwh_today, 2)} kWh${m.phase ? "" : " · fase nog onbekend"}`}
+                phases={m.phase ? [m.phase] : []} pct={share(m.kwh_day)} color={m.phase ? PHASE_COLORS[m.phase - 1] : "#64748b"}
+                value={`${num(m.kwh_day, m.kwh_day < 1 ? 2 : 1)} kWh`} money={perMonth(m.kwh_day)} />
+            ))}
             {data.appliances.map((a) => (
               <ApplianceRow key={`${a.name}-${a.phase}`} a={a} tz={tz} pct={share(a.kwh_day)} money={perMonth(a.kwh_day)} onAct={act} />
             ))}
@@ -123,6 +131,12 @@ export default function Apparaten({ tz }: { tz: string }) {
                 phases={[]} pct={share(other)} color="#475569" value={`${num(other)} kWh`} money={perMonth(other)} />
             )}
           </div>
+          {small.length > 0 && (
+            <details className="mt-2 text-xs text-slate-500">
+              <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden">▸ en {small.length} meters met (bijna) geen verbruik</summary>
+              <div className="mt-1 leading-relaxed">{small.map((m) => m.name).join(" · ")}</div>
+            </details>
+          )}
           {data.house_kwh_day != null && (
             <p className="mt-3 text-xs text-slate-500">Huisverbruik zonder auto: gemiddeld {num(data.house_kwh_day)} kWh per dag{data.price != null ? `, gerekend met ${Math.round(data.price * 100)} ct/kWh (mediaan afgelopen week)` : ""}.</p>
           )}

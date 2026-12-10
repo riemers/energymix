@@ -138,7 +138,8 @@ def test_learns_from_ha_power_plug():
     assert labels[0]["name"] == "huis keuken koelkast" and labels[0]["phase"] == 2
     assert labels[0]["source"] == "sensor.huis_keuken_koelkast_power"
     s = a.summary(now=T0 + 3 * 3600)
-    assert s["appliances"][0]["name"] == "huis keuken koelkast" and s["appliances"][0]["count"] == 2
+    assert s["appliances"] == []  # staat bij de meters, niet dubbel
+    assert s["metered"][0]["name"] == "huis keuken koelkast" and s["metered"][0]["phase"] == 2
     assert any(r["source"] for r in s["recent"])
 
 
@@ -203,3 +204,22 @@ def test_same_name_on_two_phases_is_split_and_flagged():
     a.rename_ids(wk[1]["label_ids"], "Koffie")
     names = sorted(x["name"] for x in a.summary(now=T0 + 6 * 3600)["appliances"])
     assert names == ["Koffie", "Kookplaat", "Waterkoker"]
+
+
+def test_metered_plugs_listed_with_energy():
+    from datetime import datetime
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    a = Appliances(db, TZ)
+    day = datetime(2025, 12, 3, 0, 0, tzinfo=TZ).timestamp()
+    # vriezer: 2 dagen geschiedenis uit HA, 100 W de helft van de tijd = 1,2 kWh/dag
+    pts = [(day - 2 * 86400 + i * 1800, 100.0 if i % 2 == 0 else 0.0) for i in range(96)]
+    a.plug_seen("sensor.vriezer_power", "Vriezer Power", 0.0, day)
+    a.backfill_plug("sensor.vriezer_power", pts, day)
+    a.plug_w("sensor.vriezer_power", "Vriezer Power", 100.0, day + 3600)
+    m = a.metered(day + 7200)
+    assert len(m) == 1 and m[0]["name"] == "Vriezer" and m[0]["icon"] == "🧊"
+    assert abs(m[0]["kwh_day"] - 1.2) < 0.05
+    assert abs(m[0]["kwh_today"] - 0.1) < 0.01  # 1 uur 100 W
+    s = a.summary(now=day + 7200)
+    assert s["metered"][0]["eid"] == "sensor.vriezer_power"
