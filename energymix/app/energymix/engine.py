@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import logging
 import time
 from dataclasses import asdict
@@ -46,6 +47,35 @@ PLUG_EXCLUDE = ("victron", "envoy", "tibber", "zappi", "myenergi", "energymix", 
 PLUG_BACKFILL_DAYS = 7
 
 
+
+def volt_sensors(states: dict, plugs: list[str], device_of: dict) -> dict[str, str]:
+    """Spanningssensoren (V, rond 230) die bij een stekker horen: zelfde apparaat, of zelfde naam."""
+    plugset = set(plugs)
+    by_dev: dict[str, list[str]] = {}
+    for p in plugs:
+        if device_of.get(p):
+            by_dev.setdefault(device_of[p], []).append(p)
+    out = {}
+    for eid, st in states.items():
+        if not eid.startswith("sensor.") or eid in plugset:
+            continue
+        attrs = st.get("attributes") or {}
+        if str(attrs.get("unit_of_measurement", "")) != "V":
+            continue
+        try:
+            if not 195 <= float(st.get("state")) <= 260:
+                continue
+        except (TypeError, ValueError):
+            continue
+        cands = by_dev.get(device_of.get(eid) or "", [])
+        if not cands:
+            base = eid.rsplit("_voltage", 1)[0] if "_voltage" in eid else None
+            cands = [p for p in plugs if base and p.startswith(base + "_")]
+        if not cands:
+            continue
+        out[eid] = max(cands, key=lambda p: len(os.path.commonprefix([p, eid])))
+    return out
+
 class Engine:
     def __init__(self, cfg: Config, session: aiohttp.ClientSession, store: Store):
         self.base_cfg = cfg
@@ -58,6 +88,8 @@ class Engine:
         )
         self.appliances = Appliances(store.db, ZoneInfo(cfg.timezone))
         self.victron.consumption_listeners.append(self._on_consumption)
+        self.victron.voltage_listeners.append(self._on_voltage)
+        self.volt_map: dict[str, str] = {}  # spanningssensor van een stekker -> zijn stroommeter
         self.executor = Executor(cfg, self.ha, self.victron, store)
         self.regulator = Regulator(cfg)
         self.export_regulator = ExportRegulator(cfg)
@@ -138,6 +170,7 @@ class Engine:
             self.appliances.plug_seen(eid, str(attrs.get("friendly_name") or eid), w, now)
             plugs.append(eid)
         log.info("Apparaten: %d stroommeters gevonden", len(plugs))
+        await self._volt_init(plugs)
         start = datetime.fromtimestamp(now - PLUG_BACKFILL_DAYS * 86400, timezone.utc).isoformat()
         for eid in plugs:
             if self.appliances.has_plug_history(eid):
@@ -164,7 +197,55 @@ class Engine:
                 self.appliances.backfill_plug(eid, pts, now)
             await asyncio.sleep(0.2)
 
+    async def _volt_init(self, plugs: list[str]) -> None:
+        """Stekkers die ook hun spanning melden: koppel die aan hun stroommeter en haal de week op."""
+        try:
+            reg = await self.ha._call({"type": "config/entity_registry/list"}) or []
+        except Exception as e:  # noqa: BLE001
+            log.debug("Entiteitenregister niet op te halen: %s", e)
+            reg = []
+        dev = {r.get("entity_id"): r.get("device_id") for r in reg if isinstance(r, dict)}
+        self.volt_map = volt_sensors(self.ha.states, plugs, dev)
+        if self.volt_map:
+            log.info("Apparaten: %d stekkers melden ook hun spanning", len(self.volt_map))
+        now = time.time()
+        start = datetime.fromtimestamp(now - PLUG_BACKFILL_DAYS * 86400, timezone.utc).isoformat()
+        for veid, peid in self.volt_map.items():
+            if self.appliances.has_volt_history(peid):
+                continue
+            try:
+                res = await self.ha._call({
+                    "type": "history/history_during_period", "start_time": start, "entity_ids": [veid],
+                    "minimal_response": True, "no_attributes": True, "significant_changes_only": False,
+                })
+            except Exception as e:  # noqa: BLE001
+                log.debug("Geschiedenis %s niet op te halen: %s", veid, e)
+                continue
+            pts = []
+            for row in (res or {}).get(veid, []):
+                try:
+                    v = float(row.get("s"))
+                except (TypeError, ValueError):
+                    continue
+                t = row.get("lu") or row.get("lc")
+                if isinstance(t, (int, float)):
+                    pts.append((float(t), v))
+            self.appliances.backfill_volt(peid, pts[1:])  # de eerste is de stand bij het begin, geen melding
+            await asyncio.sleep(0.2)
+
+    def _on_voltage(self, phase: int, v: float, t: float) -> None:
+        try:
+            self.appliances.phase_v(phase, v, t)
+        except Exception:  # noqa: BLE001
+            log.exception("Spanning verwerken mislukt")
+
     def _on_ha_change(self, entity_id: str, _new: dict) -> None:
+        if entity_id in self.volt_map:
+            try:
+                self.appliances.plug_v(self.volt_map[entity_id], float(_new.get("state")), time.time())
+            except (TypeError, ValueError):
+                pass
+            return
         if self._plug_candidate(entity_id, _new):
             try:
                 w = float(_new.get("state"))

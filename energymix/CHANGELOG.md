@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.71
+- Fase van stekkers ook zonder dat ze aan of uit gaan. Stekkers die hun spanning melden (wasdroger,
+  vriezer, koelkast, koffie, airco kantoor, wasmachine, roborock) doen dat als die een paar volt
+  verandert. De spanning schommelt per fase anders: hij legt elke melding naast de spanning per fase
+  van de Victron (per seconde) en kiest de fase die steeds hetzelfde doet ("fase uit spanning").
+- Stekkers die steeds op hetzelfde moment een nieuwe spanning melden, zitten op dezelfde fase. Dat haalt
+  hij meteen uit de afgelopen week in HA. Weet hij de fase van één van zo'n groep, dan krijgen de
+  andere hem ook ("fase via vriezer"). In de lijst staat "zelfde fase als ...".
 ## 0.2.70
 - Fase van stekkers vindt hij nu ook voor kleine dingen zoals lampen en dimmers. Hij wachtte op een
   stap van minstens 30 W op een fase, en lampen komen daar nooit aan. Nu kijkt hij bij elke verandering

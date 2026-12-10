@@ -579,4 +579,6 @@ export interface Metered {
   phase: number | null;
   days: number;
   phase_n: number;
+  phase_how: string | null;
+  same_as: string[];
 }
