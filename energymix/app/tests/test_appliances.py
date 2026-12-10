@@ -174,7 +174,7 @@ def test_meter_jumping_on_two_phases_gets_blocked():
     a = Appliances(db, TZ)
     eid = "sensor.groep"
     a.plug_w(eid, "Groep", 0.0, T0)
-    for k, ph in enumerate((2, 3)):
+    for k, ph in enumerate((2, 3, 2, 3, 2, 3)):
         base = T0 + k * 3600
         a.plug_w(eid, "Groep", 112.0, base + 104)
         a.plug_w(eid, "Groep", 0.0, base + 1204)
@@ -223,3 +223,20 @@ def test_metered_plugs_listed_with_energy():
     assert abs(m[0]["kwh_today"] - 0.1) < 0.01  # 1 uur 100 W
     s = a.summary(now=day + 7200)
     assert s["metered"][0]["eid"] == "sensor.vriezer_power"
+
+
+def test_plug_reporting_in_steps_with_inrush_still_matches():
+    # Zo meldt Erik's koelkast-stekker: 0 -> 801 -> 55 -> 49 ... 49 -> 23 -> 0, elke ~10 s
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    a = Appliances(db, TZ)
+    eid, nm = "sensor.huis_keuken_koelkast_power", "huis keuken koelkast Power"
+    a.plug_seen(eid, nm, 0.0, T0)
+    for k in range(2):
+        b = T0 + k * 3600
+        for dt, w in ((105, 801.0), (115, 55.0), (125, 49.0), (1205, 23.0), (1215, 0.0)):
+            a.plug_w(eid, nm, w, b + dt)
+        feed_all(a, [(t + k * 3600, w) for t, w in sig(150, [(100, 1200, 50)], 1500, seed=k)], phase=3)
+    feed_all(a, [(T0 + 2 * 3600 + i, 150.0) for i in range(200)], phase=3)
+    assert a.metered(T0 + 3 * 3600)[0]["phase"] == 3
+    assert [l["phase"] for l in a.labels()] == [3]

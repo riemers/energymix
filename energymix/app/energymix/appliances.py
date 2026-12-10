@@ -59,9 +59,13 @@ CAR_STEP_W = 300.0
 CLUSTER_DAYS = 30
 MIN_CLUSTER = 3  # pas vanaf zoveel keer een patroon
 STATS_DAYS = 7
-PLUG_MIN_W = 25.0  # kleinere sprongen van een stekker negeren
-PLUG_WINDOW = (-20.0, 45.0)  # stekkers melden vaak een paar seconden later
-PLUG_MATCH = 0.30  # sprong van de stekker binnen 30 % (+15 W) van de stap
+PLUG_MIN_W = 20.0  # kleinere veranderingen van een stekker negeren
+# Stekkers melden ongeveer elke 10 s, vaak in stapjes (49 -> 23 -> 0) en met een inschakelpiek
+# (0 -> 801 -> 55). Daarom: stand vlak voor de stap vergelijken met de stand een minuut erna.
+PLUG_BEFORE_S = 3.0
+PLUG_AFTER_S = 60.0
+PLUG_MATCH = 0.35  # verschil van de stekker binnen 35 % (+15 W) van de stap
+PLUG_BLOCK_MIN = 0.3  # meer dan dit deel van de keren op een tweede fase (min. 3x): groep/totaalmeter
 PLUG_LEARN_N = 2  # zo vaak samen gezien: naam vastleggen
 PLUG_MAX_GAP_S = 6 * 3600  # stekkers melden alleen bij verandering; langer stil = onbetrouwbaar
 PLUG_SMALL_KWH = 0.02  # minder per dag: onder "bijna geen verbruik"
@@ -336,7 +340,7 @@ class Appliances:
         self.plug_last: dict[str, float] = {}
         self.plug_info: dict[str, dict] = {}  # eid -> naam, laatste W, tijd
         self._plug_buf: dict[tuple[str, str], list[float]] = {}  # (dag, eid) -> [Wh, s]
-        self.plug_jumps: deque = deque(maxlen=300)  # (t, eid, naam, sprong W)
+        self.plug_hist: dict[str, deque] = {}  # eid -> (tijd, W) van de laatste meldingen
         have = {r[1] for r in self.db.execute("PRAGMA table_info(appl_labels)")}
         if "source" not in have:
             self.db.execute("ALTER TABLE appl_labels ADD COLUMN source TEXT")
@@ -361,9 +365,7 @@ class Appliances:
         self.plug_info[eid] = {"name": clean_name(name), "w": w, "t": t}
         prev = self.plug_last.get(eid)
         self.plug_last[eid] = w
-        if prev is not None and abs(w - prev) >= PLUG_MIN_W:
-            # low: de "uit"-kant van de sprong; bij een apparaatstekker is die (bijna) 0
-            self.plug_jumps.append((t, eid, clean_name(name), w - prev, min(w, prev)))
+        self.plug_hist.setdefault(eid, deque(maxlen=120)).append((t, w))
 
     def plug_seen(self, eid: str, name: str, w: float | None, t: float) -> None:
         """Beginstand van een meter (zonder sprong-detectie of energie)."""
@@ -372,6 +374,7 @@ class Appliances:
         self.plug_info[eid] = {"name": clean_name(name), "w": w, "t": t}
         if w is not None:
             self.plug_last[eid] = w
+            self.plug_hist.setdefault(eid, deque(maxlen=120)).append((t, w))
 
     def _plug_energy(self, eid: str, w: float, t0: float, t1: float) -> None:
         """Energie van t0 tot t1 bij vermogen w, verdeeld over lokale dagen."""
@@ -408,34 +411,50 @@ class Appliances:
 
     def _plug_match(self, s: Step) -> tuple[str, str] | None:
         best, bd = None, None
-        for t, eid, name, d, low in self.plug_jumps:
-            if not (PLUG_WINDOW[0] <= t - s.t <= PLUG_WINDOW[1]) or (d > 0) != (s.delta > 0):
+        for eid, hist in self.plug_hist.items():
+            if eid in self.blocked:
                 continue
-            if eid in self.blocked or low > max(30.0, 0.5 * abs(s.delta)):
+            before = after = None
+            changed = False
+            for t, w in hist:
+                if t <= s.t - PLUG_BEFORE_S:
+                    before = w
+                elif t <= s.t + PLUG_AFTER_S:
+                    after, changed = w, True
+            if before is None or not changed:
+                continue
+            d, low = after - before, min(before, after)
+            if abs(d) < PLUG_MIN_W or (d > 0) != (s.delta > 0):
+                continue
+            if low > max(30.0, 0.5 * abs(s.delta)):
                 continue  # meter die meer meet dan dit ene apparaat (groep of hele huis)
             diff = abs(abs(d) - abs(s.delta))
             if diff <= PLUG_MATCH * abs(s.delta) + 15 and (bd is None or diff < bd):
-                best, bd = (eid, name, low), diff
+                best, bd = (eid, self.plug_info.get(eid, {}).get("name", eid), low), diff
         return best
 
     def _learn_plug(self, s: Step) -> None:
         self.db.execute("INSERT INTO appl_plug_hits (eid, name, phase, watts, t, low) VALUES (?,?,?,?,?,?)",
                         (s.source, s.source_name, s.phase, abs(s.delta), s.t, s.source_low))
-        phases = {r[0] for r in self.db.execute("SELECT DISTINCT phase FROM appl_plug_hits WHERE eid = ?", (s.source,))}
-        if len(phases) >= 2:
-            # één apparaat zit op één fase; springt hij mee op meerdere fases, dan meet hij een groep of het huis
+        counts = sorted(((r[1], r[0]) for r in self.db.execute(
+            "SELECT phase, COUNT(*) FROM appl_plug_hits WHERE eid = ? GROUP BY phase", (s.source,))), reverse=True)
+        total = sum(n for n, _ in counts)
+        if len(counts) >= 2 and counts[1][0] >= 3 and counts[1][0] >= PLUG_BLOCK_MIN * total:
+            # één apparaat zit op één fase; springt hij vaak mee op meerdere fases, dan meet hij een groep of het huis
             self.block_plug(s.source, "springt mee op meerdere fases")
             return
+        phase = counts[0][1]  # de fase waar hij het vaakst bij hoort (toevallige samenloop telt niet)
+        self.db.execute("DELETE FROM appl_labels WHERE source = ? AND phase != ? AND ignore = 0", (s.source, phase))
         ws = [r[0] for r in self.db.execute(
-            "SELECT watts FROM appl_plug_hits WHERE eid = ? AND phase = ? ORDER BY t DESC LIMIT 20", (s.source, s.phase))]
+            "SELECT watts FROM appl_plug_hits WHERE eid = ? AND phase = ? ORDER BY t DESC LIMIT 20", (s.source, phase))]
         if len(ws) >= PLUG_LEARN_N:
             w = median(ws)
-            row = self.db.execute("SELECT id FROM appl_labels WHERE source = ? AND phase = ?", (s.source, s.phase)).fetchone()
+            row = self.db.execute("SELECT id FROM appl_labels WHERE source = ? AND phase = ?", (s.source, phase)).fetchone()
             if row:
                 self.db.execute("UPDATE appl_labels SET watts = ? WHERE id = ?", (w, row[0]))
             elif not self.db.execute("SELECT 1 FROM appl_labels WHERE source = ? AND ignore = 1", (s.source,)).fetchone():
                 name = s.source_name or s.source
-                self.add_label(name, s.phase, w, 0, source=s.source)
+                self.add_label(name, phase, w, 0, source=s.source)
         self.db.commit()
         self._cache = None
 
