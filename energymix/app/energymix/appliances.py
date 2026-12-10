@@ -235,6 +235,15 @@ def guesses(watts: float, dur_s: float, per_day: float) -> list[dict]:
     return out
 
 
+MULTI_PHASE = ("kook", "inductie", "fornuis", "warmtepomp", "laadpaal", "auto", "3-fase", "3 fase", "driefase")
+
+
+def multi_phase(name: str) -> bool:
+    """Apparaten die op meer dan één fase kunnen zitten (de rest zit altijd op één fase)."""
+    low = (name or "").lower()
+    return any(k in low for k in MULTI_PHASE)
+
+
 def clean_name(name: str) -> str:
     """"Huis Keuken Koelkast Power" -> "Huis Keuken Koelkast"."""
     n = re.sub(r"(\s+(switch[ _]?\d+|pm))?\s+(power|vermogen)$", "", (name or "").strip(), flags=re.I)
@@ -494,6 +503,13 @@ class Appliances:
         self.db.commit()
         self._cache = None
 
+    def rename_ids(self, ids: list[int], new: str) -> None:
+        new = new.strip()[:60]
+        if new and ids:
+            self.db.executemany("UPDATE appl_labels SET name = ?, icon = ? WHERE id = ?", [(new, icon_for(new), int(i)) for i in ids])
+            self.db.commit()
+            self._cache = None
+
     def rename_by_name(self, old: str, new: str) -> None:
         new = new.strip()[:60]
         if new:
@@ -550,21 +566,25 @@ class Appliances:
             }
 
         # Eerst wat een naam heeft, de rest groeperen
-        named: dict[str, dict] = {}
+        # Een apparaat zit op één fase: zelfde naam op twee fases = twee regels (en één klopt waarschijnlijk niet)
+        def row_key(lb) -> tuple:
+            return (lb["name"], 0 if multi_phase(lb["name"]) or not lb["phase"] else lb["phase"])
+
+        named: dict[tuple, dict] = {}
         rest: list[Event] = []
         for e in evs:
             lb = self.match_label(e.phase, e.watts, e.dur_s, labels)
             if lb is None:
                 rest.append(e)
                 continue
-            n = named.setdefault(lb["name"], {"name": lb["name"], "icon": lb["icon"], "ignore": bool(lb["ignore"]),
-                                              "label_ids": set(), "_ev": [], "source": lb["source"]})
+            n = named.setdefault(row_key(lb), {"name": lb["name"], "icon": lb["icon"], "ignore": bool(lb["ignore"]),
+                                               "label_ids": set(), "_ev": [], "source": lb["source"]})
             n["label_ids"].add(lb["id"])
             n["_ev"].append(e)
         # namen zonder recente gebeurtenissen toch tonen
         for lb in labels:
-            named.setdefault(lb["name"], {"name": lb["name"], "icon": lb["icon"], "ignore": bool(lb["ignore"]),
-                                          "label_ids": set(), "_ev": [], "source": lb["source"]})["label_ids"].add(lb["id"])
+            named.setdefault(row_key(lb), {"name": lb["name"], "icon": lb["icon"], "ignore": bool(lb["ignore"]),
+                                           "label_ids": set(), "_ev": [], "source": lb["source"]})["label_ids"].add(lb["id"])
         appliances, ignored = [], []
         for n in named.values():
             ev = n.pop("_ev")
@@ -573,6 +593,12 @@ class Appliances:
                                               "hours": None, "last": None, "phases": [], "peak": None})
             (ignored if n["ignore"] else appliances).append(n)
         appliances.sort(key=lambda a: -(a["kwh_day"] or 0))
+        per_name: dict[str, int] = {}
+        for k in named:
+            per_name[k[0]] = per_name.get(k[0], 0) + 1
+        for (name, ph), n in named.items():
+            n["phase"] = ph or None
+            n["phase_conflict"] = per_name[name] > 1
 
         unknown, flicker = [], []
         for g in cluster(rest):

@@ -180,3 +180,26 @@ def test_meter_jumping_on_two_phases_gets_blocked():
         feed_all(a, [(t + k * 3600, w) for t, w in sig(150, [(100, 1200, 110)], 1500, seed=k)], phase=ph)
         feed_all(a, [(base + 1500 + i, 150.0) for i in range(200)], phase=ph)
     assert eid in a.blocked and a.labels() == []
+
+
+def test_same_name_on_two_phases_is_split_and_flagged():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    a = Appliances(db, TZ)
+    for i in range(4):
+        a._save_raw(1, T0 + i * 3600, T0 + i * 3600 + 170, 2150, 2150)
+        a._save_raw(3, T0 + i * 3600 + 900, T0 + i * 3600 + 1000, 2100, 2100)
+        a._save_raw(2, T0 + i * 3600 + 1500, T0 + i * 3600 + 2100, 1500, 1500)
+        a._save_raw(3, T0 + i * 3600 + 1500, T0 + i * 3600 + 2100, 1500, 1500)
+    a.add_label("Waterkoker", 1, 2150, 170)
+    a.add_label("Waterkoker", 3, 2100, 100)
+    a.add_label("Kookplaat", 2, 1500, 600)
+    a.add_label("Kookplaat", 3, 1500, 600)
+    s = a.summary(now=T0 + 5 * 3600)
+    wk = [x for x in s["appliances"] if x["name"] == "Waterkoker"]
+    assert sorted(x["phase"] for x in wk) == [1, 3] and all(x["phase_conflict"] for x in wk)
+    kp = [x for x in s["appliances"] if x["name"] == "Kookplaat"]
+    assert len(kp) == 1 and kp[0]["phases"] == [2, 3] and not kp[0]["phase_conflict"]
+    a.rename_ids(wk[1]["label_ids"], "Koffie")
+    names = sorted(x["name"] for x in a.summary(now=T0 + 6 * 3600)["appliances"])
+    assert names == ["Koffie", "Kookplaat", "Waterkoker"]
