@@ -240,3 +240,28 @@ def test_plug_reporting_in_steps_with_inrush_still_matches():
     feed_all(a, [(T0 + 2 * 3600 + i, 150.0) for i in range(200)], phase=3)
     assert a.metered(T0 + 3 * 3600)[0]["phase"] == 3
     assert [l["phase"] for l in a.labels()] == [3]
+
+
+def test_plug_phase_from_votes_for_small_lamp():
+    # 12 W lamp op L1: geen stap voor de detector, maar na een paar keer aan/uit wint L1
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    a = Appliances(db, TZ)
+    eid = "sensor.huis_keuken_lamp_power"
+    a.plug_seen(eid, "Huis Keuken Lamp Power", 0.0, T0)
+    rnd = random.Random(5)
+    on = False
+    for k in range(6):
+        b = T0 + k * 300
+        on = not on
+        for i in range(300):
+            t = b + i
+            lamp = 12.0 if (on and i >= 100) or (not on and i < 100) else 0.0
+            for p in (1, 2, 3):
+                base = {1: 150, 2: 300, 3: 500}[p] + rnd.uniform(-3, 3)
+                a.feed(p, base + (lamp if p == 1 else 0), t)
+            if i == 106:  # stekker meldt 6 s later
+                a.plug_w(eid, "Huis Keuken Lamp Power", 12.0 if on else 0.0, t)
+    pv = a.plug_phase(eid)
+    assert pv["n"] >= 5 and pv["phase"] == 1
+    assert a.metered(T0 + 2000)[0]["phase"] == 1

@@ -114,7 +114,7 @@ export default function Apparaten({ tz }: { tz: string }) {
           <div className="divide-y divide-white/5">
             {big.map((m) => (
               <Row key={m.eid} icon={m.icon} name={m.name}
-                sub={`📡 eigen meter · nu ${kw(m.now_w)} · vandaag ${num(m.kwh_today, 2)} kWh${m.phase ? "" : " · fase nog onbekend"}`}
+                sub={`📡 eigen meter · nu ${kw(m.now_w)} · vandaag ${num(m.kwh_today, 2)} kWh${m.phase ? "" : ` · fase nog onbekend${m.phase_n ? ` (${m.phase_n}× gemeten)` : ""}`}`}
                 phases={m.phase ? [m.phase] : []} pct={share(m.kwh_day)} color={m.phase ? PHASE_COLORS[m.phase - 1] : "#64748b"}
                 value={`${num(m.kwh_day, m.kwh_day < 1 ? 2 : 1)} kWh`} money={perMonth(m.kwh_day)} />
             ))}

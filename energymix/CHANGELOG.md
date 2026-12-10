@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.70
+- Fase van stekkers vindt hij nu ook voor kleine dingen zoals lampen en dimmers. Hij wachtte op een
+  stap van minstens 30 W op een fase, en lampen komen daar nooit aan. Nu kijkt hij bij elke verandering
+  van een stekker (vanaf 8 W) hoeveel elke fase in dezelfde halve minuut meeveranderde. De juiste fase
+  verandert telkens ongeveer even veel mee, de andere fases niet. Na minstens 3 keer en een duidelijk
+  verschil krijgt de stekker zijn fase. Tot die tijd zie je "fase nog onbekend (n× gemeten)"
 ## 0.2.69
 - De fase van een stekker werd niet gevonden. Stekkers melden ongeveer elke 10 s en in stapjes: de
   koelkast gaat 0 → 801 (inschakelpiek) → 55 → 49 W, en uit via 49 → 23 → 0. Er werd naar één losse

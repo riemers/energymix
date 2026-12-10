@@ -43,6 +43,9 @@ CREATE TABLE IF NOT EXISTS appl_plug_hits (eid TEXT, name TEXT, phase INTEGER, w
 CREATE TABLE IF NOT EXISTS appl_plug_block (eid TEXT PRIMARY KEY, reason TEXT);
 -- Verbruik per dag per stroommeter (stekker) in HA, uit de meter zelf
 CREATE TABLE IF NOT EXISTS appl_plug_daily (day TEXT, eid TEXT, wh REAL, seconds REAL, PRIMARY KEY (day, eid));
+-- Fase van een stekker uit "stemmen": bij elke verandering van de stekker hoeveel elke fase meeveranderde
+-- (r = faseverandering / stekkerverandering; de juiste fase zit gemiddeld rond 1, de andere rond 0)
+CREATE TABLE IF NOT EXISTS appl_plug_votes (eid TEXT PRIMARY KEY, n INTEGER, r1 REAL, r2 REAL, r3 REAL);
 CREATE TABLE IF NOT EXISTS appl_daily (day TEXT, phase INTEGER, kwh REAL, seconds REAL, night_min_w REAL,
     PRIMARY KEY (day, phase));
 """
@@ -65,6 +68,11 @@ PLUG_MIN_W = 20.0  # kleinere veranderingen van een stekker negeren
 PLUG_BEFORE_S = 3.0
 PLUG_AFTER_S = 60.0
 PLUG_MATCH = 0.35  # verschil van de stekker binnen 35 % (+15 W) van de stap
+VOTE_MIN_W = 8.0  # kleinste stekkerverandering die meetelt (lampen)
+VOTE_WAIT_S = 45.0  # zo lang na de eerste melding de nieuwe stand afwachten
+VOTE_BEFORE = (-50.0, -15.0)  # fase-niveau vóór (stekkers melden tot ~10 s te laat)
+VOTE_AFTER = (5.0, 40.0)  # en erna
+VOTE_MIN_N = 3
 PLUG_BLOCK_MIN = 0.3  # meer dan dit deel van de keren op een tweede fase (min. 3x): groep/totaalmeter
 PLUG_LEARN_N = 2  # zo vaak samen gezien: naam vastleggen
 PLUG_MAX_GAP_S = 6 * 3600  # stekkers melden alleen bij verandering; langer stil = onbetrouwbaar
@@ -340,7 +348,9 @@ class Appliances:
         self.plug_last: dict[str, float] = {}
         self.plug_info: dict[str, dict] = {}  # eid -> naam, laatste W, tijd
         self._plug_buf: dict[tuple[str, str], list[float]] = {}  # (dag, eid) -> [Wh, s]
-        self.plug_hist: dict[str, deque] = {}  # eid -> (tijd, W) van de laatste meldingen
+        self.plug_hist: dict[str, deque] = {}
+        self.phase_hist = {p: deque(maxlen=200) for p in (1, 2, 3)}  # (t, W), ~3 minuten
+        self.vote_pending: dict[str, tuple[float, float]] = {}  # eid -> (tijd eerste melding, stand ervoor)  # eid -> (tijd, W) van de laatste meldingen
         have = {r[1] for r in self.db.execute("PRAGMA table_info(appl_labels)")}
         if "source" not in have:
             self.db.execute("ALTER TABLE appl_labels ADD COLUMN source TEXT")
@@ -366,6 +376,8 @@ class Appliances:
         prev = self.plug_last.get(eid)
         self.plug_last[eid] = w
         self.plug_hist.setdefault(eid, deque(maxlen=120)).append((t, w))
+        if prev is not None and abs(w - prev) >= VOTE_MIN_W and eid not in self.vote_pending:
+            self.vote_pending[eid] = (t, prev)
 
     def plug_seen(self, eid: str, name: str, w: float | None, t: float) -> None:
         """Beginstand van een meter (zonder sprong-detectie of energie)."""
@@ -408,6 +420,46 @@ class Appliances:
             if 0 < t1 - t0 <= PLUG_MAX_GAP_S:
                 self._plug_energy(eid, w, t0, t1)
         self.flush_plugs()
+
+    def _votes(self, now: float) -> None:
+        """Na een verandering van een stekker: welke fase veranderde even veel mee?"""
+        for eid, (t0, before_w) in list(self.vote_pending.items()):
+            if now - t0 < VOTE_WAIT_S:
+                continue
+            del self.vote_pending[eid]
+            hist = self.plug_hist.get(eid) or []
+            after_w = next((w for t, w in reversed(hist) if t <= t0 + VOTE_WAIT_S - 5), None)
+            if after_w is None or eid in self.blocked:
+                continue
+            dp = after_w - before_w
+            if abs(dp) < VOTE_MIN_W:
+                continue  # weer terug (korte piek)
+            rs = []
+            for p in (1, 2, 3):
+                b = [w for t, w in self.phase_hist[p] if VOTE_BEFORE[0] <= t - t0 <= VOTE_BEFORE[1]]
+                a = [w for t, w in self.phase_hist[p] if VOTE_AFTER[0] <= t - t0 <= VOTE_AFTER[1]]
+                if len(b) < 5 or len(a) < 5:
+                    break
+                rs.append(max(-2.0, min(2.0, (median(a) - median(b)) / dp)))
+            if len(rs) != 3:
+                continue
+            self.db.execute(
+                "INSERT INTO appl_plug_votes VALUES (?,1,?,?,?) ON CONFLICT(eid) DO UPDATE SET n = n + 1, "
+                "r1 = r1 + excluded.r1, r2 = r2 + excluded.r2, r3 = r3 + excluded.r3", (eid, *rs))
+            self.db.commit()
+            self._cache = None
+
+    def plug_phase(self, eid: str) -> dict:
+        """Fase uit de stemmen: gemiddelde r per fase; de juiste moet duidelijk boven de rest uitkomen."""
+        r = self.db.execute("SELECT * FROM appl_plug_votes WHERE eid = ?", (eid,)).fetchone()
+        if not r or not r["n"]:
+            return {"phase": None, "n": 0, "share": None}
+        n = r["n"]
+        means = [r["r1"] / n, r["r2"] / n, r["r3"] / n]
+        order = sorted(range(3), key=lambda i: -means[i])
+        best, second = means[order[0]], means[order[1]]
+        sure = n >= VOTE_MIN_N and best >= 0.5 and best - second >= 0.35
+        return {"phase": order[0] + 1 if sure else None, "n": n, "share": [round(m, 2) for m in means]}
 
     def _plug_match(self, s: Step) -> tuple[str, str] | None:
         best, bd = None, None
@@ -487,6 +539,9 @@ class Appliances:
         if phase not in self.det:
             return
         self.rate[phase].times.append(t)
+        self.phase_hist[phase].append((t, w))
+        if self.vote_pending:
+            self._votes(t)
         prev = self.last_w.get(phase)
         self.last_w[phase] = (w, t)
         if prev is not None and 0 < t - prev[1] <= GAP_S:
@@ -755,11 +810,13 @@ class Appliances:
             else:
                 midnight = datetime.combine(today, datetime.min.time(), self.tz).timestamp()
                 kwh_day = wh_today / 1000 / max((now - midnight) / 86400, 1 / 24)
-            ph = phases.get(eid, [])
+            pv = self.plug_phase(eid)
+            ph = [pv["phase"]] if pv["phase"] else phases.get(eid, [])
             out.append({"eid": eid, "name": info["name"], "icon": icon_for(info["name"]),
                         "now_w": round(info["w"]) if info["w"] is not None else None,
                         "kwh_today": round(wh_today / 1000, 3), "kwh_day": round(kwh_day, 3),
-                        "phase": ph[0] if ph else None, "days": round(secs / 86400, 1)})
+                        "phase": ph[0] if ph else None, "days": round(secs / 86400, 1),
+                        "phase_n": pv["n"]})
         out.sort(key=lambda m: -m["kwh_day"])
         return out
 

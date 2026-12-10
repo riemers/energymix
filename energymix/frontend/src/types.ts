@@ -578,4 +578,5 @@ export interface Metered {
   kwh_day: number;
   phase: number | null;
   days: number;
+  phase_n: number;
 }
