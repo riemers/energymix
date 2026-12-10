@@ -31,6 +31,8 @@ class Victron:
         self.connected = False
         # Wie het verbruik per fase direct wil horen (apparaten herkennen): fn(fase 1..3, W, tijd)
         self.consumption_listeners: list = []
+        # En de spanning per fase: fn(fase 1..3, V, tijd)
+        self.voltage_listeners: list = []
 
     @property
     def configured(self) -> bool:
@@ -95,6 +97,8 @@ class Victron:
             # Per fase: wat elke Multi levert (voor de grens bij terugleveren)
             f"N/{p}/vebus/{self.vebus}/Ac/ActiveIn/+/P",
             f"N/{p}/vebus/{self.vebus}/Ac/Out/+/P",
+            # Spanning per fase aan de huiskant: om stekkers die hun spanning melden een fase te geven
+            f"N/{p}/vebus/{self.vebus}/Ac/Out/+/V",
             f"N/{p}/vebus/{self.vebus}/Energy/+",
             # Alle accu's/monitoren die de GX kent (Lynx Shunt, BMS, ...)
             f"N/{p}/battery/+/Soc",
@@ -123,6 +127,14 @@ class Victron:
                 except ValueError:
                     return
                 for fn in self.consumption_listeners:
+                    fn(phase, float(val), t)
+            vp = f"vebus/{self.vebus}/Ac/Out/L"
+            if self.voltage_listeners and path.startswith(vp) and path.endswith("/V"):
+                try:
+                    phase = int(path[len(vp)])
+                except ValueError:
+                    return
+                for fn in self.voltage_listeners:
                     fn(phase, float(val), t)
         elif isinstance(val, str):
             self.texts[path] = val

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { getAppliances, labelAppliance } from "./api";
-import type { ApplianceItem, Appliances, Guess, UnknownPattern } from "./types";
+import type { ApplianceItem, Appliances, Guess, Metered, UnknownPattern } from "./types";
 import { Card } from "./ui";
 
 const PHASE_COLORS = ["#38bdf8", "#a78bfa", "#f472b6"];
@@ -33,6 +33,15 @@ function whenLast(t: number | null, tz: string): string {
 }
 
 const hoursText = (h: [number, number] | null) => (h ? `meestal ${String(h[0]).padStart(2, "0")}:00–${String(h[1]).padStart(2, "0")}:00` : "");
+
+function phaseNote(m: Metered): string {
+  const mates = m.same_as.length ? ` · zelfde fase als ${m.same_as.slice(0, 3).join(", ")}${m.same_as.length > 3 ? " …" : ""}` : "";
+  if (m.phase) {
+    const how = m.phase_how === "spanning" ? " · fase uit spanning" : m.phase_how?.startsWith("samen met") ? ` · fase via ${m.phase_how.slice(10)}` : "";
+    return how + (m.phase_how?.startsWith("samen met") ? "" : mates);
+  }
+  return ` · fase nog onbekend${m.phase_n ? ` (${m.phase_n}× gemeten)` : ""}${mates}`;
+}
 
 function PhaseChip({ phases }: { phases: number[] }) {
   if (!phases.length) return null;
@@ -114,7 +123,7 @@ export default function Apparaten({ tz }: { tz: string }) {
           <div className="divide-y divide-white/5">
             {big.map((m) => (
               <Row key={m.eid} icon={m.icon} name={m.name}
-                sub={`📡 eigen meter · nu ${kw(m.now_w)} · vandaag ${num(m.kwh_today, 2)} kWh${m.phase ? "" : ` · fase nog onbekend${m.phase_n ? ` (${m.phase_n}× gemeten)` : ""}`}`}
+                sub={`📡 eigen meter · nu ${kw(m.now_w)} · vandaag ${num(m.kwh_today, 2)} kWh${phaseNote(m)}`}
                 phases={m.phase ? [m.phase] : []} pct={share(m.kwh_day)} color={m.phase ? PHASE_COLORS[m.phase - 1] : "#64748b"}
                 value={`${num(m.kwh_day, m.kwh_day < 1 ? 2 : 1)} kWh`} money={perMonth(m.kwh_day)} />
             ))}
@@ -194,6 +203,7 @@ export default function Apparaten({ tz }: { tz: string }) {
             <p>De Victron meet het huisverbruik per fase (zonder accu). Elke keer dat dat in één keer verspringt naar een nieuw, rustig niveau is dat een <b className="text-slate-200">stap</b>, bijvoorbeeld +2,1 kW op L3.</p>
             <p>Een stap omhoog en later een even grote stap omlaag op dezelfde fase vormen samen één keer <b className="text-slate-200">aan en uit</b>: vermogen, duur, fase en tijdstip.</p>
             <p>Wat vaak terugkomt (zelfde fase, ±15% vermogen, vergelijkbare duur) wordt een <b className="text-slate-200">patroon</b>. Geef je het een naam, dan telt hij het voortaan als dat apparaat.</p>
+            <p><b className="text-slate-200">Fase van een stekker:</b> als de stekker aan of uit gaat kijkt hij welke fase even veel meeverandert. Stekkers die ook hun spanning melden gaan sneller: de spanning schommelt per fase anders, dus hij zoekt de fase die steeds hetzelfde doet. En stekkers die steeds op hetzelfde moment een nieuwe spanning melden, zitten samen op één fase.</p>
             <p><b className="text-slate-200">Zelf leren van stekkers:</b> verspringt een stroommeter in Home Assistant (slimme stekker, schakelaar met meting) op hetzelfde moment even veel als een stap op een fase, dan weet hij wat het was. Na 2 keer zet hij het apparaat met die naam in de lijst (📡). {data.plugs_learned ? `Tot nu toe ${data.plugs_learned} meter${data.plugs_learned === 1 ? "" : "s"} gekoppeld.` : ""}</p>
             <p>Gokken komen uit typische waarden (vermogen, duur, hoe vaak per dag) van gemeten huishoudens. Groen = waarschijnlijk.</p>
             <p>Stappen die samenvallen met een sprong van de Zappi zijn de auto en tellen niet mee. Onder ~30 W of heel geleidelijk regelende apparaten (warmtepomp, dimmers) ziet hij niet als apart apparaat: die vallen onder Overig.</p>

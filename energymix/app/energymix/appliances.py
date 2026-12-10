@@ -46,6 +46,12 @@ CREATE TABLE IF NOT EXISTS appl_plug_daily (day TEXT, eid TEXT, wh REAL, seconds
 -- Fase van een stekker uit "stemmen": bij elke verandering van de stekker hoeveel elke fase meeveranderde
 -- (r = faseverandering / stekkerverandering; de juiste fase zit gemiddeld rond 1, de andere rond 0)
 CREATE TABLE IF NOT EXISTS appl_plug_votes (eid TEXT PRIMARY KEY, n INTEGER, r1 REAL, r2 REAL, r3 REAL);
+-- Spanning die een stekker zelf meldt (alleen bij verandering, meestal ~5 V stappen)
+CREATE TABLE IF NOT EXISTS appl_volt_reports (eid TEXT, t REAL, v REAL, PRIMARY KEY (eid, t));
+CREATE INDEX IF NOT EXISTS appl_volt_reports_t ON appl_volt_reports (t);
+-- Per fase: som en kwadraatsom van (stekkerspanning - fasespanning); de juiste fase schommelt mee, dus kleinste spreiding
+CREATE TABLE IF NOT EXISTS appl_plug_volt (eid TEXT PRIMARY KEY, n INTEGER, s1 REAL, s2 REAL, s3 REAL,
+    q1 REAL, q2 REAL, q3 REAL);
 CREATE TABLE IF NOT EXISTS appl_daily (day TEXT, phase INTEGER, kwh REAL, seconds REAL, night_min_w REAL,
     PRIMARY KEY (day, phase));
 """
@@ -73,6 +79,15 @@ VOTE_WAIT_S = 45.0  # zo lang na de eerste melding de nieuwe stand afwachten
 VOTE_BEFORE = (-50.0, -15.0)  # fase-niveau vóór (stekkers melden tot ~10 s te laat)
 VOTE_AFTER = (5.0, 40.0)  # en erna
 VOTE_MIN_N = 3
+VOLT_RANGE = (195.0, 260.0)  # daarbuiten: geen netspanning (of een meetfout)
+VOLT_WIN = (-6.0, 1.0)  # fasespanning rond de melding van de stekker
+VOLT_MIN_N = 6
+VOLT_RATIO = 0.75  # spreiding op de beste fase hooguit dit deel van de op een na beste
+CO_WINDOW_S = 10.0  # stekkers die binnen zoveel s allebei een nieuwe spanning melden: "samen"
+CO_DAYS = 14
+CO_MIN = 8  # pas vanaf zoveel meldingen per stekker vergelijken
+CO_LINK = 0.15  # samen-score (gewogen, 0..1) vanaf hier: zelfde fase
+CO_GLOBAL = 0.75  # melden (bijna) alle stekkers tegelijk: hele net, zegt niets over de fase
 PLUG_BLOCK_MIN = 0.3  # meer dan dit deel van de keren op een tweede fase (min. 3x): groep/totaalmeter
 PLUG_LEARN_N = 2  # zo vaak samen gezien: naam vastleggen
 PLUG_MAX_GAP_S = 6 * 3600  # stekkers melden alleen bij verandering; langer stil = onbetrouwbaar
@@ -350,6 +365,10 @@ class Appliances:
         self._plug_buf: dict[tuple[str, str], list[float]] = {}  # (dag, eid) -> [Wh, s]
         self.plug_hist: dict[str, deque] = {}
         self.phase_hist = {p: deque(maxlen=200) for p in (1, 2, 3)}  # (t, W), ~3 minuten
+        self.volt_hist = {p: deque(maxlen=300) for p in (1, 2, 3)}  # (t, V) van de Victron
+        self.volt_pending: list[tuple[str, float, float]] = []  # (eid, t, V) wacht op de fasespanning erna
+        self._groups: tuple[float, dict] | None = None
+        self.volt_last: dict[str, float] = {}
         self.vote_pending: dict[str, tuple[float, float]] = {}  # eid -> (tijd eerste melding, stand ervoor)  # eid -> (tijd, W) van de laatste meldingen
         have = {r[1] for r in self.db.execute("PRAGMA table_info(appl_labels)")}
         if "source" not in have:
@@ -460,6 +479,142 @@ class Appliances:
         best, second = means[order[0]], means[order[1]]
         sure = n >= VOTE_MIN_N and best >= 0.5 and best - second >= 0.35
         return {"phase": order[0] + 1 if sure else None, "n": n, "share": [round(m, 2) for m in means]}
+
+    # ------------------------------------------------------- fase via spanning
+    def phase_v(self, phase: int, v: float, t: float | None = None) -> None:
+        """Spanning per fase van de Victron (~1x per seconde)."""
+        t = time.time() if t is None else t
+        if phase in self.volt_hist and VOLT_RANGE[0] <= v <= VOLT_RANGE[1]:
+            self.volt_hist[phase].append((t, v))
+            if self.volt_pending:
+                self._volt_votes(t)
+
+    def plug_v(self, eid: str, v: float, t: float | None = None, live: bool = True) -> None:
+        """Een stekker meldt zijn spanning (doen ze alleen als die genoeg veranderd is)."""
+        t = time.time() if t is None else t
+        if eid in self.blocked or not (VOLT_RANGE[0] <= v <= VOLT_RANGE[1]) or self.volt_last.get(eid) == v:
+            return
+        self.volt_last[eid] = v
+        self.db.execute("INSERT OR IGNORE INTO appl_volt_reports VALUES (?,?,?)", (eid, round(t, 1), v))
+        self.db.commit()
+        self._groups = None
+        if live:
+            self.volt_pending.append((eid, t, v))
+
+    def has_volt_history(self, eid: str) -> bool:
+        return self.db.execute("SELECT 1 FROM appl_volt_reports WHERE eid = ? LIMIT 1", (eid,)).fetchone() is not None
+
+    def backfill_volt(self, eid: str, points: list[tuple[float, float]]) -> None:
+        self.db.executemany("INSERT OR IGNORE INTO appl_volt_reports VALUES (?,?,?)",
+                            [(eid, round(t, 1), v) for t, v in points if VOLT_RANGE[0] <= v <= VOLT_RANGE[1]])
+        self.db.commit()
+        self._groups = None
+
+    def _volt_votes(self, now: float) -> None:
+        keep = []
+        for eid, t, v in self.volt_pending:
+            if now - t < VOLT_WIN[1] + 1:
+                keep.append((eid, t, v))
+                continue
+            es = []
+            for p in (1, 2, 3):
+                xs = [x for tt, x in self.volt_hist[p] if VOLT_WIN[0] <= tt - t <= VOLT_WIN[1]]
+                if not xs:  # de GX meldt alleen bij verandering: laatste waarde ervoor
+                    xs = [x for tt, x in self.volt_hist[p] if 0 < t - tt <= 30][-1:]
+                if not xs:
+                    break
+                es.append(v - sum(xs) / len(xs))
+            if len(es) != 3:
+                continue
+            self.db.execute(
+                "INSERT INTO appl_plug_volt VALUES (?,1,?,?,?,?,?,?) ON CONFLICT(eid) DO UPDATE SET n = n + 1, "
+                "s1 = s1 + excluded.s1, s2 = s2 + excluded.s2, s3 = s3 + excluded.s3, "
+                "q1 = q1 + excluded.q1, q2 = q2 + excluded.q2, q3 = q3 + excluded.q3",
+                (eid, *es, *(e * e for e in es)))
+            self.db.commit()
+            self._cache = None
+        self.volt_pending = keep
+
+    def volt_phase(self, eid: str) -> dict:
+        """Fase uit de spanning: op de juiste fase schommelt het verschil het minst."""
+        r = self.db.execute("SELECT * FROM appl_plug_volt WHERE eid = ?", (eid,)).fetchone()
+        if not r or not r["n"]:
+            return {"phase": None, "n": 0, "std": None}
+        n = r["n"]
+        std = [math.sqrt(max(0.0, r[f"q{i}"] / n - (r[f"s{i}"] / n) ** 2)) for i in (1, 2, 3)]
+        order = sorted(range(3), key=lambda i: std[i])
+        sure = n >= VOLT_MIN_N and std[order[0]] <= VOLT_RATIO * std[order[1]]
+        return {"phase": order[0] + 1 if sure else None, "n": n, "std": [round(x, 1) for x in std]}
+
+    def volt_groups(self, now: float) -> dict[str, set[str]]:
+        """Stekkers die steeds tegelijk een nieuwe spanning melden, zitten op dezelfde fase."""
+        if self._groups and now - self._groups[0] < 600:
+            return self._groups[1]
+        rows = self.db.execute("SELECT eid, t FROM appl_volt_reports WHERE t >= ? ORDER BY t",
+                               (now - CO_DAYS * 86400,)).fetchall()
+        eids = {r["eid"] for r in rows} - self.blocked
+        moments: list[tuple[float, set]] = []
+        for r in rows:
+            if r["eid"] not in eids:
+                continue
+            if moments and r["t"] - moments[-1][0] <= CO_WINDOW_S:
+                moments[-1][1].add(r["eid"])
+            else:
+                moments.append((r["t"], {r["eid"]}))
+        big = max(3, math.ceil(CO_GLOBAL * len(eids)))
+        cnt: dict[str, int] = {}
+        pair: dict[tuple[str, str], float] = {}
+        for _, m in moments:
+            if len(m) >= big:
+                continue  # het hele net schoot op of neer
+            for e in m:
+                cnt[e] = cnt.get(e, 0) + 1
+            ms = sorted(m)
+            w = 1 / max(1, len(ms) - 1)  # meer stekkers tegelijk zegt minder over elk paar
+            for i, a in enumerate(ms):
+                for b in ms[i + 1:]:
+                    pair[(a, b)] = pair.get((a, b), 0.0) + w
+        parent = {e: e for e in eids}
+
+        def root(e: str) -> str:
+            while parent[e] != e:
+                parent[e] = parent[parent[e]]
+                e = parent[e]
+            return e
+
+        for (a, b), c in pair.items():
+            na, nb = cnt.get(a, 0), cnt.get(b, 0)
+            if min(na, nb) >= CO_MIN and c / math.sqrt(na * nb) >= CO_LINK:
+                parent[root(a)] = root(b)
+        groups: dict[str, set[str]] = {}
+        for e in eids:
+            groups.setdefault(root(e), set()).add(e)
+        out = {e: groups[root(e)] - {e} for e in eids if len(groups[root(e)]) > 1}
+        self._groups = (now, out)
+        return out
+
+    def resolve_phase(self, eid: str, now: float) -> dict:
+        """Fase van een stekker: uit stroom, uit spanning, of via stekkers die samen met hem melden."""
+        pv = self.plug_phase(eid)
+        vv = self.volt_phase(eid)
+        mates = self.volt_groups(now).get(eid, set())
+        res = {"phase": None, "how": None, "n": pv["n"], "volt_n": vv["n"],
+               "same_as": sorted(self.plug_info[m]["name"] for m in mates if m in self.plug_info)}
+        if pv["phase"]:
+            res.update(phase=pv["phase"], how="stroom")
+        elif vv["phase"]:
+            res.update(phase=vv["phase"], how="spanning")
+        else:
+            known = {}
+            for m in mates:
+                ph = self.plug_phase(m)["phase"] or self.volt_phase(m)["phase"]
+                if ph:
+                    known.setdefault(ph, []).append(m)
+            if len(known) == 1:
+                ph, who = next(iter(known.items()))
+                name = self.plug_info.get(who[0], {}).get("name", who[0])
+                res.update(phase=ph, how=f"samen met {name}")
+        return res
 
     def _plug_match(self, s: Step) -> tuple[str, str] | None:
         best, bd = None, None
@@ -810,18 +965,21 @@ class Appliances:
             else:
                 midnight = datetime.combine(today, datetime.min.time(), self.tz).timestamp()
                 kwh_day = wh_today / 1000 / max((now - midnight) / 86400, 1 / 24)
-            pv = self.plug_phase(eid)
+            pv = self.resolve_phase(eid, now)
             ph = [pv["phase"]] if pv["phase"] else phases.get(eid, [])
             out.append({"eid": eid, "name": info["name"], "icon": icon_for(info["name"]),
                         "now_w": round(info["w"]) if info["w"] is not None else None,
                         "kwh_today": round(wh_today / 1000, 3), "kwh_day": round(kwh_day, 3),
                         "phase": ph[0] if ph else None, "days": round(secs / 86400, 1),
-                        "phase_n": pv["n"]})
+                        "phase_n": pv["n"] + pv["volt_n"], "phase_how": pv["how"] or ("stap" if ph else None),
+                        "same_as": pv["same_as"]})
         out.sort(key=lambda m: -m["kwh_day"])
         return out
 
     def flush(self) -> None:
         self.flush_plugs()
+        self.db.execute("DELETE FROM appl_volt_reports WHERE t < ?", (time.time() - 2 * CO_DAYS * 86400,))
+        self.db.commit()
         for p, b in self._bucket.items():
             self._close_bucket(p, b)
             b[1] = b[2] = 0.0

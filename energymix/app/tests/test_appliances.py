@@ -265,3 +265,92 @@ def test_plug_phase_from_votes_for_small_lamp():
     pv = a.plug_phase(eid)
     assert pv["n"] >= 5 and pv["phase"] == 1
     assert a.metered(T0 + 2000)[0]["phase"] == 1
+
+
+def mk():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    return Appliances(db, TZ)
+
+
+def _volt_world(seed=3):
+    """Drie fases die elk anders schommelen, ~1 meting per seconde."""
+    rnd = random.Random(seed)
+    v = [232.0, 235.0, 233.0]
+    out = []
+    for i in range(4 * 3600):
+        for p in range(3):
+            v[p] += rnd.uniform(-0.6, 0.6) + (233.5 - v[p]) * 0.01
+        out.append((T0 + i, list(v)))
+    return out
+
+
+def test_plug_phase_from_own_voltage():
+    a = mk()
+    a.plug_seen("sensor.wasdroger_power", "Wasdroger", 0.0, T0)
+    world = _volt_world()
+    last = None
+    for t, vs in world:
+        for p in range(3):
+            a.phase_v(p + 1, vs[p], t)
+        # de stekker meldt (afgerond, 1 V te hoog) als zijn meting 2 V of meer van de vorige melding afwijkt
+        mine = round(vs[1] + 1.0)
+        if last is None or abs(mine - last) >= 2:
+            a.plug_v("sensor.wasdroger_power", float(mine), t)
+            last = mine
+    vp = a.volt_phase("sensor.wasdroger_power")
+    assert vp["n"] >= 6 and vp["phase"] == 2
+    r = a.resolve_phase("sensor.wasdroger_power", T0 + 4 * 3600)
+    assert r["phase"] == 2 and r["how"] == "spanning"
+
+
+def test_plugs_reporting_together_share_phase():
+    a = mk()
+    for e, n in (("sensor.vriezer_power", "Vriezer"), ("sensor.wasdroger_power", "Wasdroger"),
+                 ("sensor.koelkast_power", "Koelkast"), ("sensor.airco_power", "Airco")):
+        a.plug_seen(e, n, 10.0, T0)
+    rnd = random.Random(5)
+    for k in range(40):
+        t = T0 + k * 900
+        a.backfill_volt("sensor.vriezer_power", [(t, 230.0 + k % 2 * 6)])
+        a.backfill_volt("sensor.wasdroger_power", [(t + rnd.uniform(0, 4), 230.0 + k % 2 * 6)])
+        a.backfill_volt("sensor.koelkast_power", [(t + 400, 231.0 + k % 2 * 6)])
+        a.backfill_volt("sensor.airco_power", [(t + 650, 229.0 + k % 2 * 5)])
+        if k % 5 == 0:  # het hele net: iedereen tegelijk
+            for e in ("sensor.vriezer_power", "sensor.wasdroger_power", "sensor.koelkast_power", "sensor.airco_power"):
+                a.backfill_volt(e, [(t + 200 + rnd.uniform(0, 3), 240.0)])
+    g = a.volt_groups(T0 + 40 * 900)
+    assert g["sensor.wasdroger_power"] == {"sensor.vriezer_power"}
+    assert "sensor.koelkast_power" not in g and "sensor.airco_power" not in g
+    # vriezer heeft al een fase (uit stroom): wasdroger krijgt hem ook
+    a.db.execute("INSERT INTO appl_plug_votes VALUES ('sensor.vriezer_power', 4, 0.1, 0.0, 3.8)")
+    r = a.resolve_phase("sensor.wasdroger_power", T0 + 40 * 900)
+    assert r["phase"] == 3 and r["how"] == "samen met Vriezer"
+    m = {x["eid"]: x for x in a.metered(T0 + 40 * 900)}
+    assert m["sensor.wasdroger_power"]["phase"] == 3 and m["sensor.wasdroger_power"]["same_as"] == ["Vriezer"]
+
+
+def test_voltage_sensors_mapped_to_plug():
+    from energymix.engine import volt_sensors
+    states = {
+        "sensor.vriezer_power": {"state": "30", "attributes": {"unit_of_measurement": "W"}},
+        "sensor.vriezer_voltage": {"state": "236", "attributes": {"unit_of_measurement": "V"}},
+        "sensor.airco_kantoor_pm_power": {"state": "4", "attributes": {"unit_of_measurement": "W"}},
+        "sensor.airco_spanning": {"state": "229.4", "attributes": {"unit_of_measurement": "V"}},
+        "sensor.phase_1_voltage_2": {"state": "232.6", "attributes": {"unit_of_measurement": "V"}},
+        "sensor.victron_battery_voltage": {"state": "49.0", "attributes": {"unit_of_measurement": "V"}},
+    }
+    plugs = ["sensor.vriezer_power", "sensor.airco_kantoor_pm_power"]
+    dev = {"sensor.airco_kantoor_pm_power": "d1", "sensor.airco_spanning": "d1", "sensor.phase_1_voltage_2": "p1"}
+    assert volt_sensors(states, plugs, dev) == {
+        "sensor.vriezer_voltage": "sensor.vriezer_power", "sensor.airco_spanning": "sensor.airco_kantoor_pm_power"}
+
+
+def test_victron_voltage_listener():
+    from energymix.victron import Victron
+    v = Victron("h", 1883, "abc", "276")
+    got = []
+    v.voltage_listeners.append(lambda p, x, t: got.append((p, x)))
+    v.handle("N/abc/vebus/276/Ac/Out/L2/V", b'{"value": 235.5}', now=T0)
+    v.handle("N/abc/vebus/276/Ac/Out/L2/P", b'{"value": 100}', now=T0)
+    assert got == [(2, 235.5)]
