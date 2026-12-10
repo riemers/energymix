@@ -523,6 +523,8 @@ export interface ApplianceItem {
   last: number | null;
   phases: number[];
   source: string | null;
+  phase: number | null;
+  phase_conflict: boolean;
 }
 
 export interface UnknownPattern {

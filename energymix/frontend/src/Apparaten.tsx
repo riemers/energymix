@@ -111,7 +111,7 @@ export default function Apparaten({ tz }: { tz: string }) {
           )}
           <div className="divide-y divide-white/5">
             {data.appliances.map((a) => (
-              <ApplianceRow key={a.name} a={a} tz={tz} pct={share(a.kwh_day)} money={perMonth(a.kwh_day)} onAct={act} />
+              <ApplianceRow key={`${a.name}-${a.phase}`} a={a} tz={tz} pct={share(a.kwh_day)} money={perMonth(a.kwh_day)} onAct={act} />
             ))}
             {data.baseline.watts != null && (
               <Row icon="🌙" name="Sluipverbruik" sub={`wat 's nachts altijd aan staat · ${data.baseline.per_phase.map((w, i) => `L${i + 1} ${kw(w)}`).join(" · ")}`}
@@ -222,14 +222,20 @@ function ApplianceRow({ a, tz, pct, money, onAct }: { a: ApplianceItem; tz: stri
     ? [`~${kw(a.watts)}`, a.per_day >= 1 ? `${num(a.per_day)}× per dag` : `${a.count}× gezien`, a.dur_s ? `±${dur(a.dur_s)}` : "", hoursText(a.hours)].filter(Boolean).join(" · ")
     : "deze week niet gezien";
   const learned = a.source ? "📡 zelf geleerd van stekker · " : "";
+  const phases = a.phase ? [a.phase] : a.phases;
   return (
     <div>
-      <Row icon={a.icon} name={a.name} sub={learned + sub} phases={a.phases} pct={pct} color={PHASE_COLORS[(a.phases[0] ?? 1) - 1]} value={`${num(a.kwh_day, a.kwh_day < 1 ? 2 : 1)} kWh`} money={money} onClick={() => setOpen(!open)} />
+      <Row icon={a.icon} name={a.name} sub={learned + sub} phases={phases} pct={pct} color={PHASE_COLORS[(a.phases[0] ?? 1) - 1]} value={`${num(a.kwh_day, a.kwh_day < 1 ? 2 : 1)} kWh`} money={money} onClick={() => setOpen(!open)} />
+      {a.phase_conflict && (
+        <div className="-mt-1 mb-2 ml-11 text-xs text-amber-300">
+          ⚠ Deze naam staat ook op een andere fase. Een apparaat zit op één fase, dus één van de twee klopt niet: klik en haal de verkeerde weg.
+        </div>
+      )}
       {open && (
         <div className="mb-2 ml-11 flex flex-wrap items-center gap-2 text-xs text-slate-400">
           {a.last && <span>laatst {whenLast(a.last, tz)} ·</span>}
           <input value={name} onChange={(e) => setName(e.target.value)} className="w-40 rounded-md border border-white/10 bg-ink-800 px-2 py-1 text-slate-100" />
-          <button className="rounded-md bg-white/10 px-2 py-1 text-slate-100 hover:bg-white/15" onClick={() => onAct({ action: "rename", old: a.name, name })}>Hernoemen</button>
+          <button className="rounded-md bg-white/10 px-2 py-1 text-slate-100 hover:bg-white/15" onClick={() => onAct({ action: "rename", label_ids: a.label_ids, name })}>Hernoemen</button>
           <button className="rounded-md px-2 py-1 text-red-300 hover:bg-red-500/10" onClick={() => onAct({ action: "delete", label_ids: a.label_ids })}>Naam weghalen</button>
         </div>
       )}

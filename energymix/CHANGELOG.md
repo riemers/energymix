@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.67
+- Apparaten leerde ook van meters die meer meten dan één apparaat, zoals een meter voor het hele huis in
+  de meterkast ("Power meter Current power usage"). Die springt bij alles mee. Nu telt een meter alleen
+  als de "uit"-kant van de sprong (bijna) nul is, zoals bij een stekker van één apparaat; springt een
+  meter mee op meerdere fases, dan wordt hij voortaan genegeerd. Wat 0.2.66 van meters had geleerd wordt
+  één keer gewist, zodat de foute namen verdwijnen
 ## 0.2.66
 - Apparaten leert nu zelf van je stroommeters in Home Assistant (slimme stekkers, schakelaars met
   meting). Verspringt zo'n meter op hetzelfde moment ongeveer even veel als een stap op een fase, dan weet

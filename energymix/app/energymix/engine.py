@@ -37,11 +37,12 @@ ARCHIVE_SECONDS = 3600  # metingen per minuut → blijvend archief per kwartier
 # dus de toestand vaker opnieuw opbouwen dan de regelaar (die blijft op regulator_seconds)
 LIVE_SECONDS = 2
 PUBLISH_PREFIX = "energymix"
-PRICE_RETRY_AFTER_13 = 60
+PRICE_RETRY_AFTER_13 = 60  # s tussen pogingen zolang de prijzen van morgen ontbreken
 # Geen apparaat-stroommeters: totalen van het huis, net, zon, accu en auto
 PLUG_EXCLUDE = ("victron", "envoy", "tibber", "zappi", "myenergi", "energymix", "inverter", "grid", "netto", "net_",
                 "solar", "zon", "pv", "battery", "accu", "verbruik", "consumption", "production", "p1", "dsmr",
-                "phase", "fase", "total", "totaal", "average", "max_power", "min_power", "forecast", "estimated")  # s tussen pogingen zolang de prijzen van morgen ontbreken
+                "phase", "fase", "total", "totaal", "average", "max_power", "min_power", "forecast", "estimated",
+                "power_usage", "power meter", "house_power", "home_power")
 
 
 class Engine:

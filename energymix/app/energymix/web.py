@@ -231,7 +231,10 @@ def create_app(engine: Engine) -> web.Application:
             for i in b.get("label_ids", []):
                 a.delete_label(int(i))
         elif act == "rename":
-            a.rename_by_name(str(b.get("old", "")), str(b.get("name", "")))
+            if b.get("label_ids"):
+                a.rename_ids([int(i) for i in b["label_ids"]], str(b.get("name", "")))
+            else:
+                a.rename_by_name(str(b.get("old", "")), str(b.get("name", "")))
         else:
             raise web.HTTPBadRequest(text="onbekende actie")
         return await appliances(req)
