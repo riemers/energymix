@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.68
+- Apparaten met een eigen stroommeter in Home Assistant (slimme stekkers en schakelaars met meting:
+  koelkast, vriezer, wasmachine, droger, airco, koffie, lampen, ...) staan nu meteen in de lijst met
+  "📡 eigen meter": vermogen nu, verbruik vandaag en gemiddeld per dag. Bij de start haalt hij de
+  afgelopen week uit de HA-geschiedenis, zodat de getallen direct kloppen. Voorheen moest een meter eerst
+  2 keer samen met een stap op een fase gezien worden, en 0.2.67 had dat geleerde gewist. De fase leert
+  hij er nog steeds bij (tot dan "fase nog onbekend"). Meters met (bijna) geen verbruik staan ingeklapt
+  onderaan. Laadpalen en de P1-meter tellen niet mee
 ## 0.2.67
 - Apparaten leerde ook van meters die meer meten dan één apparaat, zoals een meter voor het hele huis in
   de meterkast ("Power meter Current power usage"). Die springt bij alles mee. Nu telt een meter alleen

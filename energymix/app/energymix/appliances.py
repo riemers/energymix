@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS appl_labels (
 CREATE TABLE IF NOT EXISTS appl_plug_hits (eid TEXT, name TEXT, phase INTEGER, watts REAL, t REAL, low REAL);
 -- Meters die bij stappen op meerdere fases meespringen: totaalmeters, geen apparaat
 CREATE TABLE IF NOT EXISTS appl_plug_block (eid TEXT PRIMARY KEY, reason TEXT);
+-- Verbruik per dag per stroommeter (stekker) in HA, uit de meter zelf
+CREATE TABLE IF NOT EXISTS appl_plug_daily (day TEXT, eid TEXT, wh REAL, seconds REAL, PRIMARY KEY (day, eid));
 CREATE TABLE IF NOT EXISTS appl_daily (day TEXT, phase INTEGER, kwh REAL, seconds REAL, night_min_w REAL,
     PRIMARY KEY (day, phase));
 """
@@ -61,6 +63,8 @@ PLUG_MIN_W = 25.0  # kleinere sprongen van een stekker negeren
 PLUG_WINDOW = (-20.0, 45.0)  # stekkers melden vaak een paar seconden later
 PLUG_MATCH = 0.30  # sprong van de stekker binnen 30 % (+15 W) van de stap
 PLUG_LEARN_N = 2  # zo vaak samen gezien: naam vastleggen
+PLUG_MAX_GAP_S = 6 * 3600  # stekkers melden alleen bij verandering; langer stil = onbetrouwbaar
+PLUG_SMALL_KWH = 0.02  # minder per dag: onder "bijna geen verbruik"
 NIGHT_HOURS = (1, 5)  # lokaal, voor het sluipverbruik
 BUCKET_S = 300  # 5 minuten gemiddeld voor het nachtniveau
 
@@ -330,6 +334,8 @@ class Appliances:
         self._bucket: dict[int, list[float]] = {}  # fase -> [start, energie Ws, seconden]
         self._cache: tuple[float, dict] | None = None
         self.plug_last: dict[str, float] = {}
+        self.plug_info: dict[str, dict] = {}  # eid -> naam, laatste W, tijd
+        self._plug_buf: dict[tuple[str, str], list[float]] = {}  # (dag, eid) -> [Wh, s]
         self.plug_jumps: deque = deque(maxlen=300)  # (t, eid, naam, sprong W)
         have = {r[1] for r in self.db.execute("PRAGMA table_info(appl_labels)")}
         if "source" not in have:
@@ -349,11 +355,56 @@ class Appliances:
         if w is None or eid in self.blocked:
             return
         t = time.time() if t is None else t
+        info = self.plug_info.get(eid)
+        if info and info["w"] is not None and 0 < t - info["t"] <= PLUG_MAX_GAP_S:
+            self._plug_energy(eid, info["w"], info["t"], t)
+        self.plug_info[eid] = {"name": clean_name(name), "w": w, "t": t}
         prev = self.plug_last.get(eid)
         self.plug_last[eid] = w
         if prev is not None and abs(w - prev) >= PLUG_MIN_W:
             # low: de "uit"-kant van de sprong; bij een apparaatstekker is die (bijna) 0
             self.plug_jumps.append((t, eid, clean_name(name), w - prev, min(w, prev)))
+
+    def plug_seen(self, eid: str, name: str, w: float | None, t: float) -> None:
+        """Beginstand van een meter (zonder sprong-detectie of energie)."""
+        if eid in self.blocked or eid in self.plug_info:
+            return
+        self.plug_info[eid] = {"name": clean_name(name), "w": w, "t": t}
+        if w is not None:
+            self.plug_last[eid] = w
+
+    def _plug_energy(self, eid: str, w: float, t0: float, t1: float) -> None:
+        """Energie van t0 tot t1 bij vermogen w, verdeeld over lokale dagen."""
+        while t0 < t1:
+            local = datetime.fromtimestamp(t0, self.tz)
+            nxt = (local.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)).timestamp()
+            end = min(t1, nxt)
+            b = self._plug_buf.setdefault((local.date().isoformat(), eid), [0.0, 0.0])
+            b[0] += max(0.0, w) * (end - t0) / 3600
+            b[1] += end - t0
+            t0 = end
+
+    def flush_plugs(self) -> None:
+        if not self._plug_buf:
+            return
+        self.db.executemany(
+            "INSERT INTO appl_plug_daily (day, eid, wh, seconds) VALUES (?,?,?,?) "
+            "ON CONFLICT(day, eid) DO UPDATE SET wh = wh + excluded.wh, seconds = seconds + excluded.seconds",
+            [(d, e, b[0], b[1]) for (d, e), b in self._plug_buf.items()])
+        self.db.commit()
+        self._plug_buf = {}
+        self._cache = None
+
+    def has_plug_history(self, eid: str) -> bool:
+        return self.db.execute("SELECT 1 FROM appl_plug_daily WHERE eid = ? LIMIT 1", (eid,)).fetchone() is not None
+
+    def backfill_plug(self, eid: str, points: list[tuple[float, float]], until: float) -> None:
+        """Geschiedenis van een meter uit HA (tijd, W) omzetten naar kWh per dag."""
+        pts = sorted(points)
+        for (t0, w), (t1, _) in zip(pts, [*pts[1:], (until, 0.0)]):
+            if 0 < t1 - t0 <= PLUG_MAX_GAP_S:
+                self._plug_energy(eid, w, t0, t1)
+        self.flush_plugs()
 
     def _plug_match(self, s: Step) -> tuple[str, str] | None:
         best, bd = None, None
@@ -468,6 +519,7 @@ class Appliances:
         b[2] += dt
 
     def _close_bucket(self, phase: int, b: list[float]) -> None:
+        self.flush_plugs()
         if b[2] <= 0:
             return
         local = datetime.fromtimestamp(b[0], self.tz)
@@ -592,6 +644,9 @@ class Appliances:
             n.update(describe(ev) if ev else {"watts": None, "dur_s": None, "count": 0, "per_day": 0, "kwh_day": 0,
                                               "hours": None, "last": None, "phases": [], "peak": None})
             (ignored if n["ignore"] else appliances).append(n)
+        metered = self.metered(now)
+        have_meter = {m["eid"] for m in metered}
+        appliances = [a for a in appliances if a.get("source") not in have_meter]
         appliances.sort(key=lambda a: -(a["kwh_day"] or 0))
         per_name: dict[str, int] = {}
         for k in named:
@@ -628,6 +683,7 @@ class Appliances:
         base_w = sum(b for b in base if b is not None) if any(b is not None for b in base) else None
         out = {
             "appliances": appliances, "ignored": ignored, "unknown": unknown[:8], "unknown_total": len(unknown),
+            "metered": metered,
             "flicker": sorted(flicker, key=lambda f: -f["per_day"])[:5],
             "plugs_learned": self.db.execute("SELECT COUNT(DISTINCT eid) FROM appl_plug_hits").fetchone()[0],
             "events_total": self.db.execute("SELECT COUNT(*) AS n FROM appl_events").fetchone()["n"],
@@ -654,7 +710,42 @@ class Appliances:
                 "recent": recent, "open": [{"phase": o.phase, "t": o.t, "watts": round(o.delta)}
                                            for p in (1, 2, 3) for o in self.pair[p].open[-5:]]}
 
+    def metered(self, now: float) -> list[dict]:
+        """Apparaten met een eigen stroommeter in HA: verbruik rechtstreeks uit die meter."""
+        self.flush_plugs()
+        today = datetime.fromtimestamp(now, self.tz).date()
+        day0 = (today - timedelta(days=STATS_DAYS)).isoformat()
+        rows: dict[str, list] = {}
+        for r in self.db.execute("SELECT * FROM appl_plug_daily WHERE day >= ?", (day0,)):
+            rows.setdefault(r["eid"], []).append(r)
+        phases: dict[str, list[int]] = {}
+        for r in self.db.execute("SELECT eid, phase, COUNT(*) AS n FROM appl_plug_hits GROUP BY eid, phase ORDER BY n DESC"):
+            phases.setdefault(r["eid"], []).append(r["phase"])
+        out = []
+        for eid, info in self.plug_info.items():
+            if eid in self.blocked:
+                continue
+            rs = rows.get(eid, [])
+            past = [r for r in rs if r["day"] < today.isoformat()]
+            secs = sum(r["seconds"] for r in past)
+            wh_today = sum(r["wh"] for r in rs if r["day"] == today.isoformat())
+            if info["w"] is not None and 0 < now - info["t"] <= PLUG_MAX_GAP_S:
+                wh_today += max(0.0, info["w"]) * (now - info["t"]) / 3600
+            if secs >= 6 * 3600:
+                kwh_day = sum(r["wh"] for r in past) / 1000 / (secs / 86400)
+            else:
+                midnight = datetime.combine(today, datetime.min.time(), self.tz).timestamp()
+                kwh_day = wh_today / 1000 / max((now - midnight) / 86400, 1 / 24)
+            ph = phases.get(eid, [])
+            out.append({"eid": eid, "name": info["name"], "icon": icon_for(info["name"]),
+                        "now_w": round(info["w"]) if info["w"] is not None else None,
+                        "kwh_today": round(wh_today / 1000, 3), "kwh_day": round(kwh_day, 3),
+                        "phase": ph[0] if ph else None, "days": round(secs / 86400, 1)})
+        out.sort(key=lambda m: -m["kwh_day"])
+        return out
+
     def flush(self) -> None:
+        self.flush_plugs()
         for p, b in self._bucket.items():
             self._close_bucket(p, b)
             b[1] = b[2] = 0.0
