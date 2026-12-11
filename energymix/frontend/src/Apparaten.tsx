@@ -122,10 +122,7 @@ export default function Apparaten({ tz }: { tz: string }) {
           )}
           <div className="divide-y divide-white/5">
             {big.map((m) => (
-              <Row key={m.eid} icon={m.icon} name={m.name}
-                sub={`📡 eigen meter · nu ${kw(m.now_w)} · vandaag ${num(m.kwh_today, 2)} kWh${phaseNote(m)}`}
-                phases={m.phase ? [m.phase] : []} pct={share(m.kwh_day)} color={m.phase ? PHASE_COLORS[m.phase - 1] : "#64748b"}
-                value={`${num(m.kwh_day, m.kwh_day < 1 ? 2 : 1)} kWh`} money={perMonth(m.kwh_day)} />
+              <MeteredRow key={m.eid} m={m} pct={share(m.kwh_day)} money={perMonth(m.kwh_day)} onAct={act} />
             ))}
             {data.appliances.map((a) => (
               <ApplianceRow key={`${a.name}-${a.phase}`} a={a} tz={tz} pct={share(a.kwh_day)} money={perMonth(a.kwh_day)} onAct={act} />
@@ -143,7 +140,9 @@ export default function Apparaten({ tz }: { tz: string }) {
           {small.length > 0 && (
             <details className="mt-2 text-xs text-slate-500">
               <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden">▸ en {small.length} meters met (bijna) geen verbruik</summary>
-              <div className="mt-1 leading-relaxed">{small.map((m) => m.name).join(" · ")}</div>
+              <div className="mt-1 divide-y divide-white/5">
+                {small.map((m) => <MeteredRow key={m.eid} m={m} pct={0} money="" onAct={act} />)}
+              </div>
             </details>
           )}
           {data.house_kwh_day != null && (
@@ -203,7 +202,7 @@ export default function Apparaten({ tz }: { tz: string }) {
             <p>De Victron meet het huisverbruik per fase (zonder accu). Elke keer dat dat in één keer verspringt naar een nieuw, rustig niveau is dat een <b className="text-slate-200">stap</b>, bijvoorbeeld +2,1 kW op L3.</p>
             <p>Een stap omhoog en later een even grote stap omlaag op dezelfde fase vormen samen één keer <b className="text-slate-200">aan en uit</b>: vermogen, duur, fase en tijdstip.</p>
             <p>Wat vaak terugkomt (zelfde fase, ±15% vermogen, vergelijkbare duur) wordt een <b className="text-slate-200">patroon</b>. Geef je het een naam, dan telt hij het voortaan als dat apparaat.</p>
-            <p><b className="text-slate-200">Fase van een stekker:</b> als de stekker aan of uit gaat kijkt hij welke fase even veel meeverandert. Stekkers die ook hun spanning melden gaan sneller: de spanning schommelt per fase anders, dus hij zoekt de fase die steeds hetzelfde doet. En stekkers die steeds op hetzelfde moment een nieuwe spanning melden, zitten samen op één fase.</p>
+            <p><b className="text-slate-200">Fase van een stekker:</b> elke minuut kijkt hij hoeveel de stekker veranderde en hoeveel elke fase. De juiste fase verandert steeds ongeveer even veel mee, de andere niet. Minuten waarin de auto op of neer ging, of iets veel groters schakelde, slaat hij over. Haast? Klik een stekker aan en gebruik "zoek fase nu". Stekkers die ook hun spanning melden gaan sneller: de spanning schommelt per fase anders, dus hij zoekt de fase die steeds hetzelfde doet. En stekkers die steeds op hetzelfde moment een nieuwe spanning melden, zitten samen op één fase.</p>
             <p><b className="text-slate-200">Zelf leren van stekkers:</b> verspringt een stroommeter in Home Assistant (slimme stekker, schakelaar met meting) op hetzelfde moment even veel als een stap op een fase, dan weet hij wat het was. Na 2 keer zet hij het apparaat met die naam in de lijst (📡). {data.plugs_learned ? `Tot nu toe ${data.plugs_learned} meter${data.plugs_learned === 1 ? "" : "s"} gekoppeld.` : ""}</p>
             <p>Gokken komen uit typische waarden (vermogen, duur, hoe vaak per dag) van gemeten huishoudens. Groen = waarschijnlijk.</p>
             <p>Stappen die samenvallen met een sprong van de Zappi zijn de auto en tellen niet mee. Onder ~30 W of heel geleidelijk regelende apparaten (warmtepomp, dimmers) ziet hij niet als apart apparaat: die vallen onder Overig.</p>
@@ -235,6 +234,47 @@ function Row({ icon, name, sub, phases, pct, value, money, color = "#38bdf8", on
         {value}
         {money && <div className="text-[11px] text-slate-500">{money}</div>}
       </div>
+    </div>
+  );
+}
+
+const HOW: Record<string, string> = { minuten: "per minuut gemeten", stroom: "uit aan/uit-stappen", spanning: "uit spanning", test: "met zoek fase nu", hand: "zelf gekozen", stap: "uit stappen" };
+
+function MeteredRow({ m, pct, money, onAct }: { m: Metered; pct: number; money: string; onAct: (b: Record<string, unknown>) => void }) {
+  const [open, setOpen] = useState(false);
+  const busy = m.probe?.busy;
+  return (
+    <div>
+      <Row icon={m.icon} name={m.name}
+        sub={`📡 eigen meter · nu ${kw(m.now_w)} · vandaag ${num(m.kwh_today, 2)} kWh${phaseNote(m)}${busy ? ` · 🔍 zoekt fase (${m.probe!.left} s)` : ""}`}
+        phases={m.phase ? [m.phase] : []} pct={pct} color={m.phase ? PHASE_COLORS[m.phase - 1] : "#64748b"}
+        value={`${num(m.kwh_day, m.kwh_day < 1 ? 2 : 1)} kWh`} money={money} onClick={() => setOpen(!open)} />
+      {open && (
+        <div className="mb-3 ml-11 space-y-2 text-xs text-slate-400">
+          <div>
+            <div className="mb-1">Hoeveel elke fase per minuut meeveranderde met deze stekker (juist ≈ 100%){m.phase_how ? ` · fase ${HOW[m.phase_how] ?? m.phase_how.replace("samen met", "via")}` : ""}</div>
+            {[0, 1, 2].map((i) => {
+              const b = m.corr ? m.corr[i] : null;
+              const w = b == null ? 0 : Math.max(0, Math.min(1.2, b)) / 1.2 * 100;
+              return (
+                <div key={i} className="flex items-center gap-2">
+                  <span className="w-5 font-medium" style={{ color: PHASE_COLORS[i] }}>L{i + 1}</span>
+                  <div className="h-2 w-40 rounded bg-white/5"><div className="h-2 rounded" style={{ width: `${w}%`, background: PHASE_COLORS[i] }} /></div>
+                  <span className="w-10 text-right">{b == null ? "–" : `${Math.round(b * 100)}%`}</span>
+                </div>
+              );
+            })}
+            <div className="mt-1">{m.corr ? `${m.phase_n}× gemeten · zekerheid ${Math.round(m.sure * 100)}%` : "nog geen minuten met verandering"}</div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button disabled={busy} className="rounded-md bg-sky-500/20 px-2 py-1 text-sky-200 hover:bg-sky-500/30 disabled:opacity-50"
+              onClick={() => onAct({ action: "probe", eid: m.eid })}>🔍 Zoek fase nu</button>
+            <span>{busy ? `Zet ${m.name.toLowerCase()} nu een paar keer aan en uit (±15 s aan, ±15 s uit). Nog ${m.probe!.left} s.`
+              : m.probe ? (m.probe.phase ? `Gevonden: L${m.probe.phase} ✓` : `Niet gelukt: ${m.probe.why}. Probeer opnieuw, langer aan/uit.`)
+              : "Druk, en zet het apparaat 2 minuten lang een paar keer aan en uit. Hij kijkt per seconde mee."}</span>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
