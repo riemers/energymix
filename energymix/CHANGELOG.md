@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.73
+- Kleine lampen kregen geen fase, ook niet met "zoek fase nu". Oorzaak: het "verbruik per fase" van de
+  Victron wordt overdag met zon vaak op 0 afgekapt (L2 stond minutenlang op 0 W) en verspringt mee met
+  de trage zonnepanelenmeter. Een lamp van 20 W was daarin onzichtbaar. Voor de fase van stekkers
+  gebruikt hij nu net − Multi in + Multi uit per fase (per seconde, niet afgekapt).
+- "Zoek fase nu" vergelijkt nu zoals de stekker meet: elke melding is ongeveer het gemiddelde van de
+  laatste 10 s, dus dat legt hij naast het fasegemiddelde over dezelfde 10 s. 3 minuten meekijken, en
+  pogingen tellen op: lukt het niet in één keer, druk nog een keer. Zet het apparaat steeds ±20 s aan en
+  ±20 s uit.
 ## 0.2.72
 - Fase van stekkers per minuut: elke minuut kijkt hij hoeveel een stekker veranderde en hoeveel elke
   fase. De juiste fase verandert steeds ongeveer even veel mee (≈100%), de andere niet. Grote

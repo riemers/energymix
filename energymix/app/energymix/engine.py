@@ -89,6 +89,7 @@ class Engine:
         self.appliances = Appliances(store.db, ZoneInfo(cfg.timezone))
         self.victron.consumption_listeners.append(self._on_consumption)
         self.victron.voltage_listeners.append(self._on_voltage)
+        self.victron.house_listeners.append(self._on_house)
         self.volt_map: dict[str, str] = {}  # spanningssensor van een stekker -> zijn stroommeter
         self.executor = Executor(cfg, self.ha, self.victron, store)
         self.regulator = Regulator(cfg)
@@ -232,6 +233,12 @@ class Engine:
                     pts.append((float(t), v))
             self.appliances.backfill_volt(peid, pts[1:])  # de eerste is de stand bij het begin, geen melding
             await asyncio.sleep(0.2)
+
+    def _on_house(self, phase: int, w: float, t: float) -> None:
+        try:
+            self.appliances.feed_raw(phase, w, t)
+        except Exception:  # noqa: BLE001
+            log.exception("Fase-signaal verwerken mislukt")
 
     def _on_voltage(self, phase: int, v: float, t: float) -> None:
         try:

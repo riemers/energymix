@@ -17,6 +17,7 @@ vermogenssprong van de Zappi worden weggelaten.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import sqlite3
@@ -57,6 +58,8 @@ CREATE TABLE IF NOT EXISTS appl_plug_corr (eid TEXT PRIMARY KEY, n INTEGER, sxx 
     sxy1 REAL, sxy2 REAL, sxy3 REAL, syy1 REAL, syy2 REAL, syy3 REAL);
 -- Fase vastgelegd: met de knop "zoek fase nu" of met de hand
 CREATE TABLE IF NOT EXISTS appl_plug_set (eid TEXT PRIMARY KEY, phase INTEGER, how TEXT, t REAL);
+-- "Zoek fase nu": opgetelde sommen per stekker (meerdere pogingen tellen samen)
+CREATE TABLE IF NOT EXISTS appl_probe (eid TEXT PRIMARY KEY, data TEXT);
 CREATE TABLE IF NOT EXISTS appl_daily (day TEXT, phase INTEGER, kwh REAL, seconds REAL, night_min_w REAL,
     PRIMARY KEY (day, phase));
 """
@@ -91,9 +94,16 @@ CORR_MIN_N = 4  # minuten met verandering
 CORR_T = 4.0  # zo zeker (t-waarde) moet de beste fase zijn
 CORR_B = (0.5, 1.6)  # de juiste fase verandert ongeveer even veel mee (1,0)
 CORR_GAP = 0.4  # en duidelijk meer dan de op een na beste
-PROBE_S = 120.0  # "zoek fase nu": zo lang meekijken
-PROBE_BUCKET_S = 5.0
-PROBE_R = 0.6  # samenhang (correlatie) met de juiste fase
+PROBE_S = 180.0  # "zoek fase nu": zo lang meekijken
+PROBE_WAIT_S = 2.0  # na een melding even wachten tot de fasewaarden er zijn
+PROBE_AVG_S = 10.0  # een stekker meldt ongeveer het gemiddelde over de laatste ~10 s
+PROBE_LAGS = (0.0, 3.0, 6.0)  # en meldt soms iets te laat
+PROBE_MIN_N = 8
+PROBE_MIN_STD = 1.0  # W: anders veranderde de stekker niet genoeg
+PROBE_T = 4.0  # zo zeker (t-waarde) moet de juiste fase zijn; pogingen tellen op
+PROBE_GAP_B = 0.5  # de op een na beste fase beweegt duidelijk minder mee (helling)
+PROBE_GAP_R = 0.25  # en hangt minder samen
+PROBE_B = (0.5, 1.6)  # de juiste fase verandert ongeveer even veel als de stekker
 VOLT_RANGE = (195.0, 260.0)  # daarbuiten: geen netspanning (of een meetfout)
 VOLT_WIN = (-6.0, 1.0)  # fasespanning rond de melding van de stekker
 VOLT_MIN_N = 6
@@ -348,18 +358,6 @@ def cluster(events: list[Event]) -> list[dict]:
     return groups
 
 
-def _pearson(pairs: list[tuple[float, float]]) -> float:
-    n = len(pairs)
-    if n < 3:
-        return 0.0
-    mx = sum(x for x, _ in pairs) / n
-    my = sum(y for _, y in pairs) / n
-    sxy = sum((x - mx) * (y - my) for x, y in pairs)
-    sxx = sum((x - mx) ** 2 for x, _ in pairs)
-    syy = sum((y - my) ** 2 for _, y in pairs)
-    return sxy / math.sqrt(sxx * syy) if sxx > 0 and syy > 0 else 0.0
-
-
 # ---------------------------------------------------------------- beheer
 @dataclass
 class PhaseRate:
@@ -396,6 +394,10 @@ class Appliances:
         self._prev_min: tuple[int, list[float], dict[str, float]] | None = None
         self.probes: dict[str, float] = {}  # eid -> begin van "zoek fase nu"
         self.probe_result: dict[str, dict] = {}
+        self.probe_pending: list[tuple[str, float, float]] = []
+        # Schoon huisverbruik per fase (net - Multi in + Multi uit): niet afgekapt op 0 zoals "Consumption"
+        self.raw_hist = {p: deque(maxlen=600) for p in (1, 2, 3)}
+        self._raw_seen = False
         self.volt_hist = {p: deque(maxlen=300) for p in (1, 2, 3)}  # (t, V) van de Victron
         self.volt_pending: list[tuple[str, float, float]] = []  # (eid, t, V) wacht op de fasespanning erna
         self._groups: tuple[float, dict] | None = None
@@ -428,7 +430,10 @@ class Appliances:
         self.plug_info[eid] = {"name": clean_name(name), "w": w, "t": t}
         prev = self.plug_last.get(eid)
         self.plug_last[eid] = w
-        self.plug_hist.setdefault(eid, deque(maxlen=120)).append((t, w))
+        hist = self.plug_hist.setdefault(eid, deque(maxlen=120))
+        if eid in self.probes and hist:
+            self._probe_report(eid, hist[-1][0], t, w)
+        hist.append((t, w))
         if prev is not None and abs(w - prev) >= VOTE_MIN_W and eid not in self.vote_pending:
             self.vote_pending[eid] = (t, prev)
 
@@ -515,6 +520,21 @@ class Appliances:
         return {"phase": order[0] + 1 if sure else None, "n": n, "share": [round(m, 2) for m in means]}
 
     # ------------------------------------------------------- fase per minuut
+    def feed_raw(self, phase: int, w: float, t: float | None = None) -> None:
+        """Huisverbruik per fase uit net + Multi's (~1x per seconde), zonder de afkapping op 0 en zonder
+        de trage zonnepanelenmeter die in "Consumption" zit. Gebruikt voor de fase van stekkers."""
+        t = time.time() if t is None else t
+        if phase not in self.raw_hist:
+            return
+        self._raw_seen = True
+        self.raw_hist[phase].append((t, w))
+        self._minute(phase, w, t)
+        if self.probes or self.probe_pending:
+            self._probe_check(t)
+
+    def _sig(self, phase: int):
+        return self.raw_hist[phase] if self._raw_seen else self.phase_hist[phase]
+
     def _minute(self, phase: int, w: float, t: float) -> None:
         m = int(t // 60)
         b = self._mb.get(phase)
@@ -605,45 +625,91 @@ class Appliances:
     def probe_start(self, eid: str, t: float | None = None) -> None:
         self.probes[eid] = time.time() if t is None else t
         self.probe_result.pop(eid, None)
+        if self.db.execute("SELECT 1 FROM appl_plug_set WHERE eid = ? AND how = 'test'", (eid,)).fetchone():
+            self.db.execute("DELETE FROM appl_probe WHERE eid = ?", (eid,))  # opnieuw zoeken: vers beginnen
         self._cache = None
 
+    def _probe_report(self, eid: str, t_prev: float, t: float, w: float) -> None:
+        """Melding van een stekker tijdens "zoek fase nu": later vergelijken met de fases."""
+        t0 = self.probes.get(eid)
+        if t0 is not None and t >= t0 + 3 and 0 < t - t_prev <= 60:
+            self.probe_pending.append((eid, t, w))
+
     def _probe_check(self, now: float) -> None:
+        keep = []
+        for eid, t, w in self.probe_pending:
+            if now - t < PROBE_WAIT_S:
+                keep.append((eid, t, w))
+                continue
+            self._probe_add(eid, t, w)
+        self.probe_pending = keep
         for eid, t0 in list(self.probes.items()):
-            if now - t0 < PROBE_S + 15:  # stekkers melden tot ~10 s te laat
+            if now - t0 < PROBE_S + PROBE_WAIT_S + 1:
                 continue
             del self.probes[eid]
-            self.probe_result[eid] = res = self._probe_eval(eid, t0)
+            self.probe_result[eid] = res = self.probe_eval(eid)
             if res.get("phase"):
                 self.set_phase(eid, res["phase"], "test", now)
             self._cache = None
 
-    def _probe_eval(self, eid: str, t0: float) -> dict:
-        hist = self.plug_hist.get(eid) or []
-        nb = int(PROBE_S // PROBE_BUCKET_S)
-        best = None
-        for lag in (0.0, 5.0, 10.0):
-            xs = [self._tw_mean(hist, t0 + i * PROBE_BUCKET_S + lag, t0 + (i + 1) * PROBE_BUCKET_S + lag)
-                  for i in range(nb)]
-            if any(x is None for x in xs) or max(xs) - min(xs) < 5:
-                continue
-            rs = []
+    def _probe_add(self, eid: str, t: float, w: float) -> None:
+        """Stekkerwaarde (gemiddelde over ~de laatste 10 s) tegen het fasegemiddelde over dezelfde tijd,
+        bij een paar mogelijke vertragingen van de stekker. Opgeteld per stekker, ook over meerdere pogingen."""
+        row = self.db.execute("SELECT data FROM appl_probe WHERE eid = ?", (eid,)).fetchone()
+        st = json.loads(row[0]) if row else {"n": 0, "sx": 0.0, "sxx": 0.0,
+                                               "lags": [[[0.0, 0.0, 0.0] for _ in range(3)] for _ in PROBE_LAGS]}
+        ys_all = []
+        for lag in PROBE_LAGS:
+            ys = []
             for p in (1, 2, 3):
-                ys = []
-                for i in range(nb):
-                    a, b = t0 + i * PROBE_BUCKET_S, t0 + (i + 1) * PROBE_BUCKET_S
-                    vals = [w for t, w in self.phase_hist[p] if a <= t < b]
-                    ys.append(sum(vals) / len(vals) if vals else None)
-                pairs = [(x, y) for x, y in zip(xs, ys) if y is not None]
-                rs.append(_pearson(pairs) if len(pairs) >= nb // 2 else 0.0)
-            if best is None or max(rs) > max(best[1]):
-                best = (lag, rs, max(xs) - min(xs))
-        if best is None:
-            return {"phase": None, "why": "geen verandering gezien bij de stekker", "r": None}
-        rs = best[1]
-        order = sorted(range(3), key=lambda i: -rs[i])
-        ok = rs[order[0]] >= PROBE_R and rs[order[0]] - rs[order[1]] >= 0.3
-        return {"phase": order[0] + 1 if ok else None, "r": [round(r, 2) for r in rs],
-                "why": None if ok else "geen fase die duidelijk meebewoog"}
+                vals = [x for tt, x in self._sig(p) if t - lag - PROBE_AVG_S <= tt <= t - lag]
+                if len(vals) < 3:
+                    return
+                ys.append(sum(vals) / len(vals))
+            ys_all.append(ys)
+        st["n"] += 1
+        st["sx"] += w
+        st["sxx"] += w * w
+        for j, ys in enumerate(ys_all):
+            for k, y in enumerate(ys):
+                acc = st["lags"][j][k]
+                acc[0] += y
+                acc[1] += y * y
+                acc[2] += w * y
+        self.db.execute("INSERT OR REPLACE INTO appl_probe VALUES (?, ?)", (eid, json.dumps(st)))
+        self.db.commit()
+
+    def probe_eval(self, eid: str) -> dict:
+        row = self.db.execute("SELECT data FROM appl_probe WHERE eid = ?", (eid,)).fetchone()
+        if not row:
+            return {"phase": None, "n": 0, "r": None, "why": "geen meldingen van de stekker gezien"}
+        st = json.loads(row[0])
+        n = st["n"]
+        vx = st["sxx"] - st["sx"] ** 2 / n if n else 0.0
+        if n < 3 or vx / max(1, n) < PROBE_MIN_STD ** 2:
+            return {"phase": None, "n": n, "r": None, "why": "de stekker veranderde te weinig"}
+        best = None  # (t-waarden, hellingen, r)
+        for acc in st["lags"]:
+            ts, bs, rs = [], [], []
+            for sy, syy, sxy in acc:
+                vy = syy - sy ** 2 / n
+                cov = sxy - st["sx"] * sy / n
+                r = cov / math.sqrt(vx * vy) if vx > 0 and vy > 0 else 0.0
+                r = max(-0.999, min(0.999, r))
+                rs.append(r)
+                bs.append(cov / vx)
+                ts.append(r * math.sqrt(max(1, n - 2) / (1 - r * r)))
+            if best is None or max(ts) > max(best[0]):
+                best = (ts, bs, rs)
+        ts, bs, rs = best
+        order = sorted(range(3), key=lambda i: -ts[i])
+        i, j = order[0], order[1]
+        ok = (n >= PROBE_MIN_N and ts[i] >= PROBE_T and PROBE_B[0] <= bs[i] <= PROBE_B[1]
+              and bs[i] - bs[j] >= PROBE_GAP_B and rs[i] - rs[j] >= PROBE_GAP_R)
+        why = None if ok else ("nog te weinig metingen" if n < PROBE_MIN_N
+                               else "nog niet zeker genoeg")
+        return {"phase": i + 1 if ok else None, "n": n, "r": [round(x, 2) for x in rs],
+                "sure": round(max(0.0, min(1.0, ts[i] / PROBE_T)), 2), "why": why}
 
     def set_phase(self, eid: str, phase: int | None, how: str = "hand", t: float | None = None) -> None:
         if phase:
@@ -882,9 +948,10 @@ class Appliances:
             return
         self.rate[phase].times.append(t)
         self.phase_hist[phase].append((t, w))
-        self._minute(phase, w, t)
-        if self.probes:
-            self._probe_check(t)
+        if not self._raw_seen:
+            self._minute(phase, w, t)
+            if self.probes or self.probe_pending:
+                self._probe_check(t)
         if self.vote_pending:
             self._votes(t)
         prev = self.last_w.get(phase)

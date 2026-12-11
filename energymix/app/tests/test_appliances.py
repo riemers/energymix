@@ -401,15 +401,59 @@ def test_minutes_with_car_changing_are_skipped():
     assert a.corr_phase("sensor.x_power")["n"] == 0
 
 
-def test_probe_finds_phase_in_two_minutes():
+def _probe_house(a, seconds, eid, phase, lamp, seed=11, noise=15.0, t0=T0):
+    """Schoon fasesignaal (net - Multi in + Multi uit) met ruis; de stekker meldt om de 10 s het
+    gemiddelde van de laatste 10 s, 2 s te laat."""
+    rnd = random.Random(seed)
+    base = [300.0, 150.0, 500.0]
+    seen = []
+    for i in range(seconds):
+        t = t0 + i
+        on = lamp(i)
+        seen.append(on)
+        for p in range(3):
+            a.feed_raw(p + 1, base[p] + rnd.gauss(0, noise) + (on if p + 1 == phase else 0), t)
+        if i % 10 == 2 and i >= 12:
+            avg = sum(seen[i - 12:i - 2]) / 10
+            a.plug_w(eid, "Evi lamp", round(avg, 1), t)
+
+
+def test_probe_finds_small_lamp():
     a = mk()
-    a.plug_seen("sensor.lamp_power", "Lamp", 0.0, T0)
-    a.probe_start("sensor.lamp_power", T0)
-    # lamp van 40 W, aan/uit om de 20 s
-    _house(a, 160, "sensor.lamp_power", 3, lambda i: 40.0 if (i // 20) % 2 else 0.0, seed=11)
-    res = a.probe_result["sensor.lamp_power"]
-    assert res["phase"] == 3, res
-    r = a.resolve_phase("sensor.lamp_power", T0 + 200)
-    assert r["phase"] == 3 and r["how"] == "test"
-    a.set_phase("sensor.lamp_power", 1)
-    assert a.resolve_phase("sensor.lamp_power", T0 + 200)["how"] == "hand"
+    a.plug_seen("sensor.evi_power", "Evi lamp", 0.0, T0)
+    a.probe_start("sensor.evi_power", T0)
+    # lamp van 20 W, 20 s aan, 20 s uit
+    _probe_house(a, 200, "sensor.evi_power", 2, lambda i: 20.0 if (i // 20) % 2 else 0.0)
+    res = a.probe_result["sensor.evi_power"]
+    assert res["phase"] == 2, res
+    r = a.resolve_phase("sensor.evi_power", T0 + 200)
+    assert r["phase"] == 2 and r["how"] == "test"
+
+
+def test_probe_attempts_add_up():
+    a = mk()
+    a.plug_seen("sensor.evi_power", "Evi lamp", 0.0, T0)
+    # 8 W lamp met veel ruis: één poging is te weinig, een paar samen wel
+    lamp = lambda i: 8.0 if (i // 20) % 2 else 0.0  # noqa: E731
+    results = []
+    for k in range(5):
+        t0 = T0 + k * 400
+        a.probe_start("sensor.evi_power", t0)
+        _probe_house(a, 200, "sensor.evi_power", 3, lamp, seed=20 + k, noise=20.0, t0=t0)
+        results.append(a.probe_result["sensor.evi_power"])
+        if results[-1]["phase"]:
+            break
+    assert results[0]["phase"] is None and results[-1]["phase"] == 3, results
+    assert results[-1]["n"] > results[0]["n"]
+
+
+def test_victron_house_signal_not_clamped():
+    from energymix.victron import Victron
+    v = Victron("h", 1883, "abc", "276")
+    got = []
+    v.house_listeners.append(lambda p, w, t: got.append((p, w)))
+    v.handle("N/abc/system/0/Ac/Grid/L2/Power", b'{"value": -300}', now=T0)
+    v.handle("N/abc/vebus/276/Ac/ActiveIn/L2/P", b'{"value": -320}', now=T0)
+    v.handle("N/abc/vebus/276/Ac/Out/L2/P", b'{"value": -10}', now=T0)
+    # net -300, Multi in -320, uit -10: huis (min zon) = -300 + 320 - 10 = 10 W
+    assert got == [(2, 10.0)]
