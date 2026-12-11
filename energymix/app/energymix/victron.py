@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import logging
 import time
 
@@ -33,6 +34,9 @@ class Victron:
         self.consumption_listeners: list = []
         # En de spanning per fase: fn(fase 1..3, V, tijd)
         self.voltage_listeners: list = []
+        # Huisverbruik per fase uit net + Multi's, niet afgekapt: fn(fase 1..3, W, tijd)
+        self.house_listeners: list = []
+        self._house_last: dict[int, float] = {}
 
     @property
     def configured(self) -> bool:
@@ -128,6 +132,8 @@ class Victron:
                     return
                 for fn in self.consumption_listeners:
                     fn(phase, float(val), t)
+            if self.house_listeners and (path.endswith("/P") or path.endswith("/Power")):
+                self._house(path, t)
             vp = f"vebus/{self.vebus}/Ac/Out/L"
             if self.voltage_listeners and path.startswith(vp) and path.endswith("/V"):
                 try:
@@ -138,6 +144,25 @@ class Victron:
                     fn(phase, float(val), t)
         elif isinstance(val, str):
             self.texts[path] = val
+
+    def _house(self, path: str, t: float) -> None:
+        """Net - Multi in + Multi uit per fase: wat het huis op die fase gebruikt (min zon), zonder
+        de afkapping op 0 en de trage zonnemeter van system/Ac/Consumption. Hooguit 1x per seconde."""
+        m = re.match(rf"(?:system/0/Ac/Grid/L(\d)/Power|vebus/{re.escape(self.vebus)}/Ac/(?:ActiveIn|Out)/L(\d)/P)$", path)
+        if not m or not self.house_listeners:
+            return
+        phase = int(m.group(1) or m.group(2))
+        if t - self._house_last.get(phase, 0.0) < 0.9:
+            return
+        vals = [self.values.get(f"system/0/Ac/Grid/L{phase}/Power"),
+                self.values.get(f"vebus/{self.vebus}/Ac/ActiveIn/L{phase}/P"),
+                self.values.get(f"vebus/{self.vebus}/Ac/Out/L{phase}/P")]
+        if any(v is None or t - v[1] > 10 for v in vals):
+            return
+        self._house_last[phase] = t
+        w = vals[0][0] - vals[1][0] + vals[2][0]
+        for fn in self.house_listeners:
+            fn(phase, w, t)
 
     def get(self, path: str, now: float | None = None) -> float | None:
         v = self.values.get(path)

@@ -202,7 +202,7 @@ export default function Apparaten({ tz }: { tz: string }) {
             <p>De Victron meet het huisverbruik per fase (zonder accu). Elke keer dat dat in één keer verspringt naar een nieuw, rustig niveau is dat een <b className="text-slate-200">stap</b>, bijvoorbeeld +2,1 kW op L3.</p>
             <p>Een stap omhoog en later een even grote stap omlaag op dezelfde fase vormen samen één keer <b className="text-slate-200">aan en uit</b>: vermogen, duur, fase en tijdstip.</p>
             <p>Wat vaak terugkomt (zelfde fase, ±15% vermogen, vergelijkbare duur) wordt een <b className="text-slate-200">patroon</b>. Geef je het een naam, dan telt hij het voortaan als dat apparaat.</p>
-            <p><b className="text-slate-200">Fase van een stekker:</b> elke minuut kijkt hij hoeveel de stekker veranderde en hoeveel elke fase. De juiste fase verandert steeds ongeveer even veel mee, de andere niet. Minuten waarin de auto op of neer ging, of iets veel groters schakelde, slaat hij over. Haast? Klik een stekker aan en gebruik "zoek fase nu". Stekkers die ook hun spanning melden gaan sneller: de spanning schommelt per fase anders, dus hij zoekt de fase die steeds hetzelfde doet. En stekkers die steeds op hetzelfde moment een nieuwe spanning melden, zitten samen op één fase.</p>
+            <p><b className="text-slate-200">Fase van een stekker:</b> elke minuut kijkt hij hoeveel de stekker veranderde en hoeveel elke fase. De juiste fase verandert steeds ongeveer even veel mee, de andere niet. Minuten waarin de auto op of neer ging, of iets veel groters schakelde, slaat hij over. Hij gebruikt daarvoor net + Multi's per fase, niet het "verbruik" van de Victron: dat wordt overdag met zon vaak op 0 afgekapt, waardoor kleine dingen onzichtbaar waren. Haast? Klik een stekker aan en gebruik "zoek fase nu"; bij kleine lampen tellen meerdere pogingen op. Stekkers die ook hun spanning melden gaan sneller: de spanning schommelt per fase anders, dus hij zoekt de fase die steeds hetzelfde doet. En stekkers die steeds op hetzelfde moment een nieuwe spanning melden, zitten samen op één fase.</p>
             <p><b className="text-slate-200">Zelf leren van stekkers:</b> verspringt een stroommeter in Home Assistant (slimme stekker, schakelaar met meting) op hetzelfde moment even veel als een stap op een fase, dan weet hij wat het was. Na 2 keer zet hij het apparaat met die naam in de lijst (📡). {data.plugs_learned ? `Tot nu toe ${data.plugs_learned} meter${data.plugs_learned === 1 ? "" : "s"} gekoppeld.` : ""}</p>
             <p>Gokken komen uit typische waarden (vermogen, duur, hoe vaak per dag) van gemeten huishoudens. Groen = waarschijnlijk.</p>
             <p>Stappen die samenvallen met een sprong van de Zappi zijn de auto en tellen niet mee. Onder ~30 W of heel geleidelijk regelende apparaten (warmtepomp, dimmers) ziet hij niet als apart apparaat: die vallen onder Overig.</p>
@@ -269,9 +269,9 @@ function MeteredRow({ m, pct, money, onAct }: { m: Metered; pct: number; money: 
           <div className="flex flex-wrap items-center gap-2">
             <button disabled={busy} className="rounded-md bg-sky-500/20 px-2 py-1 text-sky-200 hover:bg-sky-500/30 disabled:opacity-50"
               onClick={() => onAct({ action: "probe", eid: m.eid })}>🔍 Zoek fase nu</button>
-            <span>{busy ? `Zet ${m.name.toLowerCase()} nu een paar keer aan en uit (±15 s aan, ±15 s uit). Nog ${m.probe!.left} s.`
-              : m.probe ? (m.probe.phase ? `Gevonden: L${m.probe.phase} ✓` : `Niet gelukt: ${m.probe.why}. Probeer opnieuw, langer aan/uit.`)
-              : "Druk, en zet het apparaat 2 minuten lang een paar keer aan en uit. Hij kijkt per seconde mee."}</span>
+            <span>{busy ? `Zet ${m.name.toLowerCase()} nu steeds ±20 s aan en ±20 s uit (niet sneller: de stekker meldt maar om de 10 s). Nog ${m.probe!.left} s.`
+              : m.probe ? (m.probe.phase ? `Gevonden: L${m.probe.phase} ✓` : `Nog niet: ${m.probe.why}${m.probe.sure != null ? ` (zekerheid ${Math.round((m.probe.sure ?? 0) * 100)}%, ${m.probe.n}× gemeten)` : ""}. Druk nog een keer, het telt op.`)
+              : "Druk, en zet het apparaat 3 minuten lang steeds ±20 s aan en ±20 s uit. Hij kijkt per seconde mee."}</span>
           </div>
         </div>
       )}
