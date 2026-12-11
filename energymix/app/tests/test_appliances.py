@@ -168,7 +168,7 @@ def test_whole_house_meter_is_not_learned():
     assert a.labels() == []
 
 
-def test_meter_jumping_on_two_phases_gets_blocked():
+def test_meter_jumping_on_two_phases_not_blocked_one_phase():
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
     a = Appliances(db, TZ)
@@ -180,7 +180,9 @@ def test_meter_jumping_on_two_phases_gets_blocked():
         a.plug_w(eid, "Groep", 0.0, base + 1204)
         feed_all(a, [(t + k * 3600, w) for t, w in sig(150, [(100, 1200, 110)], 1500, seed=k)], phase=ph)
         feed_all(a, [(base + 1500 + i, 150.0) for i in range(200)], phase=ph)
-    assert eid in a.blocked and a.labels() == []
+    # niet meer blokkeren (gewone stekkers verdwenen zo door toeval), wel maar op één fase benoemd
+    assert eid not in a.blocked
+    assert len({r["phase"] for r in a.labels() if r["source"] == eid}) <= 1
 
 
 def test_same_name_on_two_phases_is_split_and_flagged():
@@ -354,3 +356,60 @@ def test_victron_voltage_listener():
     v.handle("N/abc/vebus/276/Ac/Out/L2/V", b'{"value": 235.5}', now=T0)
     v.handle("N/abc/vebus/276/Ac/Out/L2/P", b'{"value": 100}', now=T0)
     assert got == [(2, 235.5)]
+
+
+def _house(a, seconds, plug_eid, plug_phase, plug_on, seed=7, report_every=10, delay=4, each=None):
+    """1 s per fase met veel ruis en andere apparaten; de stekker meldt om de ~10 s, iets te laat."""
+    rnd = random.Random(seed)
+    base = [600.0, 900.0, 400.0]
+    others = [0.0, 0.0, 0.0]
+    last_rep = -999
+    for i in range(seconds):
+        t = T0 + i
+        if each:
+            each(i, t)
+        for p in range(3):
+            if rnd.random() < 0.002:  # andere apparaten springen (soms groot)
+                others[p] = rnd.choice([0.0, 0.0, 40.0, 80.0, 150.0, 600.0, 2000.0])
+        pw = plug_on(i)
+        for p in range(3):
+            w = base[p] + others[p] + rnd.gauss(0, 25) + (pw if p + 1 == plug_phase else 0)
+            a.feed(p + 1, w, t)
+        if i - last_rep >= report_every and i >= delay:
+            a.plug_w(plug_eid, "Vriezer", plug_on(i - delay), t)
+            last_rep = i
+
+
+def test_phase_from_minutes_for_small_fridge_despite_noise():
+    a = mk()
+    a.plug_seen("sensor.vriezer_power", "Vriezer", 0.0, T0)
+    # 35 W, 12 min aan en 18 min uit, 6 uur lang
+    _house(a, 6 * 3600, "sensor.vriezer_power", 2, lambda i: 35.0 if (i // 60) % 30 < 12 else 0.0)
+    c = a.corr_phase("sensor.vriezer_power")
+    assert c["phase"] == 2, c
+    r = a.resolve_phase("sensor.vriezer_power", T0 + 6 * 3600)
+    assert r["phase"] == 2 and r["how"] == "minuten"
+
+
+def test_minutes_with_car_changing_are_skipped():
+    a = mk()
+    a.plug_seen("sensor.x_power", "X", 0.0, T0)
+    def car(i, t):  # auto springt elke minuut
+        if i % 5 == 0:
+            a.zappi_w(t, 7000.0 if (i // 60) % 2 else 1000.0)
+    _house(a, 3600, "sensor.x_power", 1, lambda i: 300.0 if (i // 60) % 4 < 2 else 0.0, each=car)
+    assert a.corr_phase("sensor.x_power")["n"] == 0
+
+
+def test_probe_finds_phase_in_two_minutes():
+    a = mk()
+    a.plug_seen("sensor.lamp_power", "Lamp", 0.0, T0)
+    a.probe_start("sensor.lamp_power", T0)
+    # lamp van 40 W, aan/uit om de 20 s
+    _house(a, 160, "sensor.lamp_power", 3, lambda i: 40.0 if (i // 20) % 2 else 0.0, seed=11)
+    res = a.probe_result["sensor.lamp_power"]
+    assert res["phase"] == 3, res
+    r = a.resolve_phase("sensor.lamp_power", T0 + 200)
+    assert r["phase"] == 3 and r["how"] == "test"
+    a.set_phase("sensor.lamp_power", 1)
+    assert a.resolve_phase("sensor.lamp_power", T0 + 200)["how"] == "hand"

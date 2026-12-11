@@ -581,4 +581,7 @@ export interface Metered {
   phase_n: number;
   phase_how: string | null;
   same_as: string[];
+  corr: number[] | null;
+  sure: number;
+  probe: { busy: boolean; left?: number; phase?: number | null; why?: string | null; r?: number[] | null } | null;
 }

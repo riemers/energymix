@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.72
+- Fase van stekkers per minuut: elke minuut kijkt hij hoeveel een stekker veranderde en hoeveel elke
+  fase. De juiste fase verandert steeds ongeveer even veel mee (≈100%), de andere niet. Grote
+  veranderingen tellen zwaarder dan kleine. Minuten waarin de auto op of neer ging, of iets veel
+  groters schakelde, slaat hij over. Dat de stekkers maar om de ~10 s melden maakt zo niet meer uit.
+- Klik een stekker aan: balkjes per fase met hoe zeker hij is, en de knop "🔍 Zoek fase nu". Zet het
+  apparaat dan 2 minuten een paar keer aan en uit, hij kijkt per seconde mee en legt de fase vast.
+- Fout: stekkers die een paar keer toevallig samen met een stap op een andere fase meesprongen, werden
+  als "totaalmeter" geblokkeerd en verdwenen stil uit de lijst. Dat gebeurt niet meer, en eerder
+  geblokkeerde stekkers komen terug.
 ## 0.2.71
 - Fase van stekkers ook zonder dat ze aan of uit gaan. Stekkers die hun spanning melden (wasdroger,
   vriezer, koelkast, koffie, airco kantoor, wasmachine, roborock) doen dat als die een paar volt

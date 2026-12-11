@@ -192,6 +192,16 @@ async def main() -> None:
             ap.add_label("Koelkast", 2, 110, 18 * 60)
             ap.add_label("Waterkoker", 3, 2150, 170)
             ap.add_label("Wasmachine", 1, 2100, 16 * 60)
+        # Stekkers met eigen meter: vriezer al zeker per minuut, lamp nog onzeker
+        import time as _t
+        for eid, nm, w in (("sensor.vriezer_power", "Vriezer", 35.0), ("sensor.lamp_bank_power", "Lamp bank", 12.0)):
+            ap.plug_seen(eid, nm, w, _t.time())
+            ap.backfill_plug(eid, [(_t.time() - 86400 * 2 + i * 600, w * (i % 2)) for i in range(288)], _t.time())
+        store.db.execute("INSERT OR REPLACE INTO appl_plug_corr VALUES ('sensor.vriezer_power', 40, 40000, "
+                         "1500, 41000, -900, 9e5, 5e4, 9e5)")
+        store.db.execute("INSERT OR REPLACE INTO appl_plug_corr VALUES ('sensor.lamp_bank_power', 6, 900, "
+                         "500, 300, 900, 2e5, 2e5, 2e5)")
+        store.db.commit()
 
         async def consumption():
             import json as _json

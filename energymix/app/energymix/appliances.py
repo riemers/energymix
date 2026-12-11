@@ -52,6 +52,11 @@ CREATE INDEX IF NOT EXISTS appl_volt_reports_t ON appl_volt_reports (t);
 -- Per fase: som en kwadraatsom van (stekkerspanning - fasespanning); de juiste fase schommelt mee, dus kleinste spreiding
 CREATE TABLE IF NOT EXISTS appl_plug_volt (eid TEXT PRIMARY KEY, n INTEGER, s1 REAL, s2 REAL, s3 REAL,
     q1 REAL, q2 REAL, q3 REAL);
+-- Fase per minuut: verandering van de stekker (dp) tegen verandering van elke fase (dv), opgeteld
+CREATE TABLE IF NOT EXISTS appl_plug_corr (eid TEXT PRIMARY KEY, n INTEGER, sxx REAL,
+    sxy1 REAL, sxy2 REAL, sxy3 REAL, syy1 REAL, syy2 REAL, syy3 REAL);
+-- Fase vastgelegd: met de knop "zoek fase nu" of met de hand
+CREATE TABLE IF NOT EXISTS appl_plug_set (eid TEXT PRIMARY KEY, phase INTEGER, how TEXT, t REAL);
 CREATE TABLE IF NOT EXISTS appl_daily (day TEXT, phase INTEGER, kwh REAL, seconds REAL, night_min_w REAL,
     PRIMARY KEY (day, phase));
 """
@@ -79,6 +84,16 @@ VOTE_WAIT_S = 45.0  # zo lang na de eerste melding de nieuwe stand afwachten
 VOTE_BEFORE = (-50.0, -15.0)  # fase-niveau vóór (stekkers melden tot ~10 s te laat)
 VOTE_AFTER = (5.0, 40.0)  # en erna
 VOTE_MIN_N = 3
+CORR_MIN_DP = 3.0  # kleinere verandering van de stekker in een minuut: niets te leren
+CORR_ZAPPI_W = 100.0  # verandert de auto meer in die minuut: minuut overslaan
+CORR_OTHER_W = 400.0  # springt een fase veel meer dan de stekker: die minuut zegt niets over de stekker
+CORR_MIN_N = 4  # minuten met verandering
+CORR_T = 4.0  # zo zeker (t-waarde) moet de beste fase zijn
+CORR_B = (0.5, 1.6)  # de juiste fase verandert ongeveer even veel mee (1,0)
+CORR_GAP = 0.4  # en duidelijk meer dan de op een na beste
+PROBE_S = 120.0  # "zoek fase nu": zo lang meekijken
+PROBE_BUCKET_S = 5.0
+PROBE_R = 0.6  # samenhang (correlatie) met de juiste fase
 VOLT_RANGE = (195.0, 260.0)  # daarbuiten: geen netspanning (of een meetfout)
 VOLT_WIN = (-6.0, 1.0)  # fasespanning rond de melding van de stekker
 VOLT_MIN_N = 6
@@ -88,7 +103,6 @@ CO_DAYS = 14
 CO_MIN = 8  # pas vanaf zoveel meldingen per stekker vergelijken
 CO_LINK = 0.15  # samen-score (gewogen, 0..1) vanaf hier: zelfde fase
 CO_GLOBAL = 0.75  # melden (bijna) alle stekkers tegelijk: hele net, zegt niets over de fase
-PLUG_BLOCK_MIN = 0.3  # meer dan dit deel van de keren op een tweede fase (min. 3x): groep/totaalmeter
 PLUG_LEARN_N = 2  # zo vaak samen gezien: naam vastleggen
 PLUG_MAX_GAP_S = 6 * 3600  # stekkers melden alleen bij verandering; langer stil = onbetrouwbaar
 PLUG_SMALL_KWH = 0.02  # minder per dag: onder "bijna geen verbruik"
@@ -334,6 +348,18 @@ def cluster(events: list[Event]) -> list[dict]:
     return groups
 
 
+def _pearson(pairs: list[tuple[float, float]]) -> float:
+    n = len(pairs)
+    if n < 3:
+        return 0.0
+    mx = sum(x for x, _ in pairs) / n
+    my = sum(y for _, y in pairs) / n
+    sxy = sum((x - mx) * (y - my) for x, y in pairs)
+    sxx = sum((x - mx) ** 2 for x, _ in pairs)
+    syy = sum((y - my) ** 2 for _, y in pairs)
+    return sxy / math.sqrt(sxx * syy) if sxx > 0 and syy > 0 else 0.0
+
+
 # ---------------------------------------------------------------- beheer
 @dataclass
 class PhaseRate:
@@ -364,7 +390,12 @@ class Appliances:
         self.plug_info: dict[str, dict] = {}  # eid -> naam, laatste W, tijd
         self._plug_buf: dict[tuple[str, str], list[float]] = {}  # (dag, eid) -> [Wh, s]
         self.plug_hist: dict[str, deque] = {}
-        self.phase_hist = {p: deque(maxlen=200) for p in (1, 2, 3)}  # (t, W), ~3 minuten
+        self.phase_hist = {p: deque(maxlen=400) for p in (1, 2, 3)}  # (t, W), ~6 minuten
+        self._mb: dict[int, list] = {}  # fase -> [minuut, som W, aantal]
+        self._mdone: dict[int, dict[int, float]] = {}  # minuut -> fase -> gemiddelde W
+        self._prev_min: tuple[int, list[float], dict[str, float]] | None = None
+        self.probes: dict[str, float] = {}  # eid -> begin van "zoek fase nu"
+        self.probe_result: dict[str, dict] = {}
         self.volt_hist = {p: deque(maxlen=300) for p in (1, 2, 3)}  # (t, V) van de Victron
         self.volt_pending: list[tuple[str, float, float]] = []  # (eid, t, V) wacht op de fasespanning erna
         self._groups: tuple[float, dict] | None = None
@@ -379,6 +410,9 @@ class Appliances:
             self.db.execute("DELETE FROM appl_labels WHERE source IS NOT NULL")
             self.db.execute("DROP TABLE appl_plug_hits")
             self.db.executescript(SCHEMA)
+        self.db.commit()
+        # tot 0.2.71 werden gewone stekkers geblokkeerd door toevallig meespringen op een andere fase
+        self.db.execute("DELETE FROM appl_plug_block WHERE reason = 'springt mee op meerdere fases'")
         self.db.commit()
         self.blocked = {r[0] for r in self.db.execute("SELECT eid FROM appl_plug_block")}
 
@@ -479,6 +513,146 @@ class Appliances:
         best, second = means[order[0]], means[order[1]]
         sure = n >= VOTE_MIN_N and best >= 0.5 and best - second >= 0.35
         return {"phase": order[0] + 1 if sure else None, "n": n, "share": [round(m, 2) for m in means]}
+
+    # ------------------------------------------------------- fase per minuut
+    def _minute(self, phase: int, w: float, t: float) -> None:
+        m = int(t // 60)
+        b = self._mb.get(phase)
+        if b is None or b[0] != m:
+            if b is not None and b[2] >= 10:
+                self._mdone.setdefault(b[0], {})[phase] = b[1] / b[2]
+            self._mb[phase] = b = [m, 0.0, 0]
+        b[1] += w
+        b[2] += 1
+        for mm in sorted(self._mdone):
+            if len(self._mdone[mm]) == 3:
+                self._corr_minute(mm, self._mdone.pop(mm))
+            elif mm < m - 2:
+                del self._mdone[mm]
+
+    @staticmethod
+    def _tw_mean(hist, t0: float, t1: float) -> float | None:
+        """Tijdgewogen gemiddelde van een stekker (meldt alleen bij verandering) tussen t0 en t1."""
+        cur, last_t, acc = None, t0, 0.0
+        for t, w in hist:
+            if t <= t0:
+                cur = w
+                continue
+            if t >= t1:
+                break
+            if cur is None:
+                return None  # stand aan het begin onbekend
+            acc += cur * (t - last_t)
+            cur, last_t = w, t
+        if cur is None:
+            return None
+        return (acc + cur * (t1 - last_t)) / (t1 - t0)
+
+    def _corr_minute(self, m: int, means: dict[int, float]) -> None:
+        """Eén minuut klaar: tel bij elke stekker op hoeveel elke fase meeveranderde met de stekker."""
+        t0, t1 = m * 60.0, m * 60.0 + 60.0
+        phases = [means[1], means[2], means[3]]
+        plugs = {}
+        for eid, hist in self.plug_hist.items():
+            if eid in self.blocked:
+                continue
+            v = self._tw_mean(hist, t0, t1)
+            if v is not None:
+                plugs[eid] = v
+        prev, self._prev_min = self._prev_min, (m, phases, plugs)
+        if prev is None or prev[0] != m - 1:
+            return
+        zs = [w for t, w in self.zappi if t0 - 60 <= t <= t1]
+        if zs and max(zs) - min(zs) > CORR_ZAPPI_W:
+            return  # de auto ging op of neer: die verandering zit in de fases, niet in een stekker
+        dv = [a - b for a, b in zip(phases, prev[1])]
+        rows = []
+        for eid, v in plugs.items():
+            if eid not in prev[2]:
+                continue
+            dp = v - prev[2][eid]
+            if abs(dp) < CORR_MIN_DP or max(abs(x) for x in dv) > max(CORR_OTHER_W, 4 * abs(dp)):
+                continue  # niets te leren, of er sprong tegelijk iets veel groters (waterkoker, oven)
+            rows.append((eid, dp * dp, *(dp * x for x in dv), *(x * x for x in dv)))
+        if rows:
+            self.db.executemany(
+                "INSERT INTO appl_plug_corr VALUES (?,1,?,?,?,?,?,?,?) ON CONFLICT(eid) DO UPDATE SET n = n + 1, "
+                "sxx = sxx + excluded.sxx, sxy1 = sxy1 + excluded.sxy1, sxy2 = sxy2 + excluded.sxy2, "
+                "sxy3 = sxy3 + excluded.sxy3, syy1 = syy1 + excluded.syy1, syy2 = syy2 + excluded.syy2, "
+                "syy3 = syy3 + excluded.syy3", rows)
+            self.db.commit()
+            self._cache = None
+
+    def corr_phase(self, eid: str) -> dict:
+        """Fase uit de minuten: welke fase verandert steeds ongeveer even veel mee (helling ~1), en hoe zeker."""
+        r = self.db.execute("SELECT * FROM appl_plug_corr WHERE eid = ?", (eid,)).fetchone()
+        if not r or not r["n"] or r["sxx"] <= 0:
+            return {"phase": None, "n": 0, "b": None, "sure": 0.0}
+        n, sxx = r["n"], r["sxx"]
+        b = [r[f"sxy{i}"] / sxx for i in (1, 2, 3)]
+        tv = []
+        for i, bi in enumerate(b, 1):
+            var = max(1e-9, (r[f"syy{i}"] - bi * r[f"sxy{i}"]) / max(1, n - 1))
+            tv.append(bi / math.sqrt(var / sxx))
+        order = sorted(range(3), key=lambda i: -tv[i])
+        best, second = order[0], order[1]
+        ok = (n >= CORR_MIN_N and tv[best] >= CORR_T and CORR_B[0] <= b[best] <= CORR_B[1]
+              and b[best] - b[second] >= CORR_GAP)
+        return {"phase": best + 1 if ok else None, "n": n, "b": [round(x, 2) for x in b],
+                "sure": round(max(0.0, min(1.0, tv[best] / CORR_T)), 2)}
+
+    # ------------------------------------------------------- zoek fase nu / met de hand
+    def probe_start(self, eid: str, t: float | None = None) -> None:
+        self.probes[eid] = time.time() if t is None else t
+        self.probe_result.pop(eid, None)
+        self._cache = None
+
+    def _probe_check(self, now: float) -> None:
+        for eid, t0 in list(self.probes.items()):
+            if now - t0 < PROBE_S + 15:  # stekkers melden tot ~10 s te laat
+                continue
+            del self.probes[eid]
+            self.probe_result[eid] = res = self._probe_eval(eid, t0)
+            if res.get("phase"):
+                self.set_phase(eid, res["phase"], "test", now)
+            self._cache = None
+
+    def _probe_eval(self, eid: str, t0: float) -> dict:
+        hist = self.plug_hist.get(eid) or []
+        nb = int(PROBE_S // PROBE_BUCKET_S)
+        best = None
+        for lag in (0.0, 5.0, 10.0):
+            xs = [self._tw_mean(hist, t0 + i * PROBE_BUCKET_S + lag, t0 + (i + 1) * PROBE_BUCKET_S + lag)
+                  for i in range(nb)]
+            if any(x is None for x in xs) or max(xs) - min(xs) < 5:
+                continue
+            rs = []
+            for p in (1, 2, 3):
+                ys = []
+                for i in range(nb):
+                    a, b = t0 + i * PROBE_BUCKET_S, t0 + (i + 1) * PROBE_BUCKET_S
+                    vals = [w for t, w in self.phase_hist[p] if a <= t < b]
+                    ys.append(sum(vals) / len(vals) if vals else None)
+                pairs = [(x, y) for x, y in zip(xs, ys) if y is not None]
+                rs.append(_pearson(pairs) if len(pairs) >= nb // 2 else 0.0)
+            if best is None or max(rs) > max(best[1]):
+                best = (lag, rs, max(xs) - min(xs))
+        if best is None:
+            return {"phase": None, "why": "geen verandering gezien bij de stekker", "r": None}
+        rs = best[1]
+        order = sorted(range(3), key=lambda i: -rs[i])
+        ok = rs[order[0]] >= PROBE_R and rs[order[0]] - rs[order[1]] >= 0.3
+        return {"phase": order[0] + 1 if ok else None, "r": [round(r, 2) for r in rs],
+                "why": None if ok else "geen fase die duidelijk meebewoog"}
+
+    def set_phase(self, eid: str, phase: int | None, how: str = "hand", t: float | None = None) -> None:
+        if phase:
+            self.db.execute("INSERT OR REPLACE INTO appl_plug_set VALUES (?,?,?,?)",
+                            (eid, int(phase), how, time.time() if t is None else t))
+        else:
+            self.db.execute("DELETE FROM appl_plug_set WHERE eid = ?", (eid,))
+        self.db.commit()
+        self._cache = None
 
     # ------------------------------------------------------- fase via spanning
     def phase_v(self, phase: int, v: float, t: float | None = None) -> None:
@@ -593,27 +767,42 @@ class Appliances:
         self._groups = (now, out)
         return out
 
+    def _known_phase(self, eid: str) -> tuple[int | None, str | None]:
+        r = self.db.execute("SELECT phase, how FROM appl_plug_set WHERE eid = ?", (eid,)).fetchone()
+        if r:
+            return r["phase"], r["how"]
+        for how, fn in (("minuten", self.corr_phase), ("stroom", self.plug_phase), ("spanning", self.volt_phase)):
+            ph = fn(eid)["phase"]
+            if ph:
+                return ph, how
+        return None, None
+
     def resolve_phase(self, eid: str, now: float) -> dict:
-        """Fase van een stekker: uit stroom, uit spanning, of via stekkers die samen met hem melden."""
+        """Fase van een stekker: vastgelegd, uit de minuten, uit stappen, uit spanning, of via stekkers die samen melden."""
         pv = self.plug_phase(eid)
         vv = self.volt_phase(eid)
+        cv = self.corr_phase(eid)
         mates = self.volt_groups(now).get(eid, set())
-        res = {"phase": None, "how": None, "n": pv["n"], "volt_n": vv["n"],
+        res = {"phase": None, "how": None, "n": pv["n"] + cv["n"], "volt_n": vv["n"], "corr": cv["b"],
+               "sure": cv["sure"], "probe": None,
                "same_as": sorted(self.plug_info[m]["name"] for m in mates if m in self.plug_info)}
-        if pv["phase"]:
-            res.update(phase=pv["phase"], how="stroom")
-        elif vv["phase"]:
-            res.update(phase=vv["phase"], how="spanning")
-        else:
-            known = {}
-            for m in mates:
-                ph = self.plug_phase(m)["phase"] or self.volt_phase(m)["phase"]
-                if ph:
-                    known.setdefault(ph, []).append(m)
-            if len(known) == 1:
-                ph, who = next(iter(known.items()))
-                name = self.plug_info.get(who[0], {}).get("name", who[0])
-                res.update(phase=ph, how=f"samen met {name}")
+        if eid in self.probes:
+            res["probe"] = {"busy": True, "left": max(0, round(self.probes[eid] + PROBE_S - now))}
+        elif eid in self.probe_result:
+            res["probe"] = {"busy": False, **self.probe_result[eid]}
+        ph, how = self._known_phase(eid)
+        if ph:
+            res.update(phase=ph, how=how)
+            return res
+        known: dict[int, list[str]] = {}
+        for m in mates:
+            mp, _ = self._known_phase(m)
+            if mp:
+                known.setdefault(mp, []).append(m)
+        if len(known) == 1:
+            ph, who = next(iter(known.items()))
+            name = self.plug_info.get(who[0], {}).get("name", who[0])
+            res.update(phase=ph, how=f"samen met {name}")
         return res
 
     def _plug_match(self, s: Step) -> tuple[str, str] | None:
@@ -645,11 +834,9 @@ class Appliances:
                         (s.source, s.source_name, s.phase, abs(s.delta), s.t, s.source_low))
         counts = sorted(((r[1], r[0]) for r in self.db.execute(
             "SELECT phase, COUNT(*) FROM appl_plug_hits WHERE eid = ? GROUP BY phase", (s.source,))), reverse=True)
-        total = sum(n for n, _ in counts)
-        if len(counts) >= 2 and counts[1][0] >= 3 and counts[1][0] >= PLUG_BLOCK_MIN * total:
-            # één apparaat zit op één fase; springt hij vaak mee op meerdere fases, dan meet hij een groep of het huis
-            self.block_plug(s.source, "springt mee op meerdere fases")
-            return
+        # Niet meer blokkeren als hij ook op een andere fase meesprong: met ruis en andere apparaten
+        # gebeurt dat bij gewone stekkers ook (vriezer verdween zo uit de lijst). Totaalmeters vallen al af
+        # op naam en omdat ze nooit tot ~0 W zakken.
         phase = counts[0][1]  # de fase waar hij het vaakst bij hoort (toevallige samenloop telt niet)
         self.db.execute("DELETE FROM appl_labels WHERE source = ? AND phase != ? AND ignore = 0", (s.source, phase))
         ws = [r[0] for r in self.db.execute(
@@ -695,6 +882,9 @@ class Appliances:
             return
         self.rate[phase].times.append(t)
         self.phase_hist[phase].append((t, w))
+        self._minute(phase, w, t)
+        if self.probes:
+            self._probe_check(t)
         if self.vote_pending:
             self._votes(t)
         prev = self.last_w.get(phase)
@@ -972,7 +1162,7 @@ class Appliances:
                         "kwh_today": round(wh_today / 1000, 3), "kwh_day": round(kwh_day, 3),
                         "phase": ph[0] if ph else None, "days": round(secs / 86400, 1),
                         "phase_n": pv["n"] + pv["volt_n"], "phase_how": pv["how"] or ("stap" if ph else None),
-                        "same_as": pv["same_as"]})
+                        "same_as": pv["same_as"], "corr": pv["corr"], "sure": pv["sure"], "probe": pv["probe"]})
         out.sort(key=lambda m: -m["kwh_day"])
         return out
 
