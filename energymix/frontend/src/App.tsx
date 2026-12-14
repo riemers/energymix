@@ -215,7 +215,7 @@ function Overview({ status, live, onStatus }: { status: Status; live: Live; onSt
       <div className="grid gap-4 lg:grid-cols-12">
         <Card className="flex flex-col lg:col-span-7" title="Nu" right={<span className="text-[11px] text-slate-500">live · {timeSec(live.state_at ?? live.ts, tz)}</span>}>
           <div className="grid flex-1 place-items-center">
-            <Flow live={live} />
+            <Flow live={live} today={status.today} />
           </div>
           <div className="mt-3 space-y-2 rounded-xl bg-white/[0.03] px-3 py-3">
             <Phases live={live} />

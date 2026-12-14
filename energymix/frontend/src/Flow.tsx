@@ -1,9 +1,9 @@
 import { Battery, Car, Grid, Home, Sun } from "./icons";
 import { watt } from "./format";
-import type { Live } from "./types";
+import type { Live, Today } from "./types";
 
 const W = 480;
-const H = 400;
+const H = 420;
 const HUB = { x: 240, y: 180 };
 const R = 32;
 
@@ -54,8 +54,8 @@ function Edge({ node, power, toHub }: { node: Node; power: number; toHub: boolea
   );
 }
 
-function Bubble({ node, icon, label, value, sub, ring, dim, side }: {
-  node: Node; icon: React.ReactNode; label: string; value: string; sub?: string; ring?: number | null; dim?: boolean; side?: boolean;
+function Bubble({ node, icon, label, value, sub, ring, dim, side, day }: {
+  node: Node; icon: React.ReactNode; label: string; value: string; sub?: string; ring?: number | null; dim?: boolean; side?: boolean; day?: string;
 }) {
   const hasRing = ring !== undefined && ring !== null;
   const lx = side ? node.x + R + 12 : node.x;
@@ -88,15 +88,65 @@ function Bubble({ node, icon, label, value, sub, ring, dim, side }: {
       <text x={lx} y={ly + 14} textAnchor={anchor} className="fill-slate-500 text-[10.5px]">
         {sub ?? label}
       </text>
+      {day && (
+        <text x={lx} y={ly + 29} textAnchor={anchor} className="text-[11px] font-semibold" style={{ fill: node.color }}>
+          {day}
+        </text>
+      )}
     </g>
   );
 }
 
 const kwhTxt = (v: number) => `${v.toFixed(1).replace(".", ",")} kWh`;
 
+const k1 = (v: number) => v.toFixed(1).replace(".", ",");
+
+// Boog van hoek a0 naar a1 (radialen, 0 = boven, met de klok mee)
+function arc(cx: number, cy: number, r: number, a0: number, a1: number) {
+  const p = (a: number) => [cx + r * Math.sin(a), cy - r * Math.cos(a)];
+  const [x0, y0] = p(a0);
+  const [x1, y1] = p(a1);
+  return `M ${x0} ${y0} A ${r} ${r} 0 ${a1 - a0 > Math.PI ? 1 : 0} 1 ${x1} ${y1}`;
+}
+
+/** Ring om het huis: waar de stroom vandaag vandaan kwam (zon, net, accu). */
+function DayRing({ today }: { today: Today }) {
+  const parts = [
+    { key: "zon", color: "var(--color-sun)", v: today.pv },
+    { key: "net", color: "var(--color-grid)", v: today.grid_in },
+    { key: "accu", color: "var(--color-batt)", v: today.battery_out },
+  ].filter((p) => p.v > 0.05);
+  const tot = parts.reduce((a, p) => a + p.v, 0);
+  if (tot <= 0) return null;
+  const gap = parts.length > 1 ? 0.06 : 0;
+  let acc = 0;
+  return (
+    <g>
+      {parts.map((p) => {
+        const a0 = (acc / tot) * Math.PI * 2;
+        acc += p.v;
+        const a1 = Math.min((acc / tot) * Math.PI * 2 - gap, Math.PI * 2 - 0.001);
+        return (
+          <path key={p.key} d={arc(HUB.x, HUB.y, R + 16, a0, Math.max(a0 + 0.01, a1))} fill="none" stroke={p.color} strokeWidth={7}>
+            <title>{`${p.key} ${k1(p.v)} kWh (${Math.round((p.v / tot) * 100)}%)`}</title>
+          </path>
+        );
+      })}
+      <text x={HUB.x - 12} y={HUB.y + 92} textAnchor="end" className="text-[11px] font-semibold" style={{ fill: "var(--color-house)" }}>
+        huis vandaag {k1(today.house)} kWh
+      </text>
+      <text x={HUB.x - 12} y={HUB.y + 106} textAnchor="end" className="text-[10px]">
+        {parts.map((p, i) => (
+          <tspan key={p.key} style={{ fill: p.color }}>{`${i ? " · " : ""}${p.key} ${Math.round((p.v / tot) * 100)}%`}</tspan>
+        ))}
+      </text>
+    </g>
+  );
+}
+
 const ic = (Icon: typeof Sun, n: Node) => <Icon size={26} x={n.x - 13} y={n.y - 13} />;
 
-export default function Flow({ live }: { live: Live }) {
+export default function Flow({ live, today }: { live: Live; today?: Today | null }) {
   const pv = Math.max(0, live.pv_w ?? 0);
   const grid = live.grid_w ?? 0;
   const batt = live.battery_w ?? 0;
@@ -106,6 +156,10 @@ export default function Flow({ live }: { live: Live }) {
   const cars = live.cars.slice(0, 2);
   // De auto die aan de Zappi hangt krijgt de stroom
   const activeIdx = cars.findIndex((c) => c.connected && c.home);
+  // Dagtotalen alleen tonen als er vandaag al echt gemeten is
+  const t = today && today.samples > 1 ? today : null;
+  // Het laden van vandaag hoort bij de auto aan de lader, anders de eerste die thuis is
+  const carDayIdx = activeIdx >= 0 ? activeIdx : Math.max(0, cars.findIndex((c) => c.home));
 
   return (
     <svg viewBox={`0 0 ${W} ${H}`} className="mx-auto block h-auto w-full max-w-[620px]">
@@ -116,9 +170,9 @@ export default function Flow({ live }: { live: Live }) {
         <Edge key={i} node={NODES[`car${i}`]} power={i === activeIdx ? zappi : 0} toHub={false} />
       ))}
 
-      {/* Huis in het midden */}
+      {/* Huis in het midden, met de dagring eromheen */}
+      {t ? <DayRing today={t} /> : <circle cx={HUB.x} cy={HUB.y} r={R + 16} fill="none" stroke="var(--color-house)" strokeOpacity={0.08} strokeWidth={8} />}
       <circle cx={HUB.x} cy={HUB.y} r={R + 8} fill="var(--color-ink-800)" stroke="var(--color-house)" strokeOpacity={0.6} strokeWidth={1.5} />
-      <circle cx={HUB.x} cy={HUB.y} r={R + 16} fill="none" stroke="var(--color-house)" strokeOpacity={0.08} strokeWidth={8} />
       <g color="var(--color-house)">
         <Home size={30} x={HUB.x - 15} y={HUB.y - 22} />
       </g>
@@ -127,13 +181,15 @@ export default function Flow({ live }: { live: Live }) {
       </text>
 
       <Bubble node={NODES.sun} icon={ic(Sun, NODES.sun)} label="zon" value={watt(pv)}
-        sub={live.sources?.pv_w?.startsWith("Victron") ? "via Victron (Envoy weg)" : "zonnepanelen"} dim={pv < 30} side />
+        sub={live.sources?.pv_w?.startsWith("Victron") ? "via Victron (Envoy weg)" : "zonnepanelen"} dim={pv < 30} side
+        day={t ? `vandaag ${k1(t.pv)} kWh` : undefined} />
       <Bubble
         node={NODES.grid}
         icon={ic(Grid, NODES.grid)}
         label="net"
         value={watt(grid)}
         sub={grid > 30 ? "van het net" : grid < -30 ? "naar het net" : "net"}
+        day={t ? `↓${k1(t.grid_in)} · ↑${k1(t.grid_out)} kWh` : undefined}
       />
       <Bubble
         node={NODES.battery}
@@ -145,6 +201,7 @@ export default function Flow({ live }: { live: Live }) {
           bi ? `van ${kwhTxt(bi.capacity_kwh)}${bi.capacity_source === "gemeten" ? " (gemeten)" : ""}` : batt > 30 || batt < -30 ? null : "accu",
         ].filter(Boolean).join(" · ")}
         ring={live.soc}
+        day={t ? `vandaag ↑${k1(t.battery_in)} ↓${k1(t.battery_out)} kWh` : undefined}
       />
       {cars.map((c, i) => {
         const pct = c.range_km !== null ? (c.range_km / c.max_range_km) * 100 : null;
@@ -159,6 +216,7 @@ export default function Flow({ live }: { live: Live }) {
             sub={charging ? `${c.name} · ${watt(zappi)}` : c.connected ? `${c.name} · aan lader` : c.home ? `${c.name} · thuis` : `${c.name} · weg`}
             ring={pct}
             dim={!c.home}
+            day={t && i === carDayIdx && t.car > 0.05 ? `vandaag ${k1(t.car)} kWh` : undefined}
           />
         );
       })}
