@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.74
+- De Nu-grafiek toont nu ook de dagtotalen. Onder elk rondje staat in zijn eigen kleur wat er vandaag
+  al was: zon opgewekt, van/naar het net (↓ afgenomen, ↑ teruggeleverd), accu geladen/geleverd en wat
+  de auto laadde.
+- Om het huis zit een gekleurde ring: waar de stroom vandaag vandaan kwam (zon, net, accu), met de
+  procenten eronder en "huis vandaag … kWh" (zonder auto). Ga met de muis over de ring voor de kWh.
 ## 0.2.73
 - Kleine lampen kregen geen fase, ook niet met "zoek fase nu". Oorzaak: het "verbruik per fase" van de
   Victron wordt overdag met zon vaak op 0 afgekapt (L2 stond minutenlang op 0 W) en verspringt mee met
