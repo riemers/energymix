@@ -61,6 +61,12 @@ En deze sensoren: `sensor.energymix_status` (het verhaal), `sensor.energymix_pri
 (wanneer de accu leeg is als er geen auto laadt; attributen `krap` en `ruim` geven de marge), `sensor.energymix_auto_vol_om` en
 `binary_sensor.energymix_terugleveren`.
 
+Voor een widget op je telefoon is er `sensor.energymix_widget`: alles in één sensor. De waarde is de
+prijs nu; de attributen hebben `prijzen_vandaag` en `prijzen_morgen` (24 uurprijzen, of leeg als morgen
+nog niet bekend is), `vandaag` en `morgen` (duur, gemiddeld of goedkoop tegenover de mediaan van de
+afgelopen week), `piek_uur`, `accu_soc`, `auto` (eerstvolgende laadblok van de auto) en `accu` met
+`laden`, `bewaren`, `terugleveren` en `leeg_om`.
+
 ## Hoe hij beslist
 
 **Auto (gaat altijd voor).** Net als in de Node-RED-flow: de auto die aan de Zappi hangt wordt herkend

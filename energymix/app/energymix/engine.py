@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from . import helpers
+from . import helpers, widget
 from .config import Config
 from .appliances import Appliances
 from .carlearn import CarLearner, discover, parse_time_to_full
@@ -809,6 +809,12 @@ class Engine:
             )
         if plan.car.full_at:
             sensors[f"sensor.{p}_auto_vol_om"] = (plan.car.full_at.isoformat(), {"friendly_name": "Energymix auto vol om", "device_class": "timestamp", "auto": plan.car.name})
+        try:
+            sensors[f"sensor.{p}_widget"] = widget.build(
+                plan, self.prices, self.store.price_history(8), st.soc, self.cfg.battery_capacity_kwh,
+                st.car_plugged, self.tz, datetime.now(timezone.utc))
+        except Exception:  # noqa: BLE001  de widget mag de rest nooit tegenhouden
+            log.exception("widget-sensor niet gemaakt")
         for eid, (state, attrs) in sensors.items():
             await self.ha.set_state(eid, state, attrs)
 

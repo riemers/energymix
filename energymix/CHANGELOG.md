@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.75
+- Nieuwe sensor `sensor.energymix_widget` voor een widget op de iPhone. De waarde is de prijs nu; in de
+  attributen staan de uurprijzen van vandaag en morgen, of vandaag en morgen duur, gemiddeld of goedkoop
+  zijn (gemiddelde tegenover de mediaan van de afgelopen week, ±8%), het piekuur, de accu in %, en
+  wanneer de auto en de accu het eerstvolgend laden (van/tot, tot welk %, gemiddelde prijs), plus
+  bewaren, terugleveren en hoe laat de accu leeg is.
 ## 0.2.74
 - De Nu-grafiek toont nu ook de dagtotalen. Onder elk rondje staat in zijn eigen kleur wat er vandaag
   al was: zon opgewekt, van/naar het net (↓ afgenomen, ↑ teruggeleverd), accu geladen/geleverd en wat
