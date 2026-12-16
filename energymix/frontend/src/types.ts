@@ -163,7 +163,39 @@ export interface Exact {
   charge_kwh?: { plan: number; exact: number };
 }
 
+export interface ForcedCharge {
+  kind: "boost" | "maintenance";
+  goal_pct: number;
+  kwh: number;
+  why: string;
+  reached_at: string | null;
+  avg_price: number | null;
+  from: string | null;
+}
+
+export interface Maintenance {
+  enabled: boolean;
+  every_days: number;
+  last_full: string | null;
+  days_since: number | null;
+  due_at?: string;
+  due?: boolean;
+}
+
+export interface BatteryBoost {
+  kwh: number;
+  goal_soc: number;
+  soc_start: number;
+  deadline: string;
+  created: string;
+  now: boolean;
+}
+
 export interface Summary {
+  forced?: ForcedCharge[];
+  maintenance?: Maintenance;
+  maintenance_note?: string;
+  floor_pct?: number;
   cost_eur?: number;
   baseline_cost_eur?: number;
   saving_eur?: number;
@@ -301,7 +333,7 @@ export interface Status {
   actions: Action[];
   live: Live;
   today: Today;
-  state: { vannacht: boolean } | null;
+  state: { vannacht: boolean; soc: number | null; min_soc: number | null; boost: BatteryBoost | null } | null;
 }
 
 export interface Today {

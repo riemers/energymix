@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { getDecisions, getLive, getStats, getStatus, replan } from "./api";
 import Controls from "./Controls";
+import BatteryCare from "./BatteryCare";
 import DayMoney from "./DayMoney";
 import Flow from "./Flow";
 import Phases from "./Phases";
@@ -170,6 +171,7 @@ const OVERRIDE_LABEL: Record<string, (v: number | string) => string> = {
   ess: (v) => `ESS-stand ${v}${v == 9 ? " (laden)" : v == 10 ? " (zelfverbruik)" : ""}`,
   dvcc: (v) => `laadstroom ${v} A`,
   setpoint: (v) => `net-setpoint ${v} W`,
+  min_soc: (v) => `ESS-minimum ${v}%`,
 };
 
 /** Iets anders (bv. Node-RED) zette de Victron terug: laten zien, de add-on zet het meteen weer goed. */
@@ -240,6 +242,9 @@ function Overview({ status, live, onStatus }: { status: Status; live: Live; onSt
           <PriceStory status={status} live={live} />
           <Card title="Bijsturen">
             <Controls status={status} onStatus={onStatus} />
+          </Card>
+          <Card title="Accu gezond houden">
+            <BatteryCare status={status} onStatus={onStatus} />
           </Card>
         </div>
       </div>

@@ -18,6 +18,8 @@ def cfg(**kw) -> Config:
         cars=[Car("Auto A", 400, "b.cable", "d.loc", "s.range", kwh_per_km=0.2)],
         house_load_default_w=0,
         battery_margin_pct=0,  # de marge heeft eigen tests
+        battery_floor_pct=0,  # de bodem ook
+        maintenance_days=0,  # en het onderhoud
     )
     base.update(kw)
     return Config(**base)

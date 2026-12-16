@@ -41,6 +41,8 @@ export const getStats = () => get<Stats>("api/stats");
 export const getSettings = () => get<Settings>("api/settings");
 export const saveSettings = (changes: Record<string, unknown>) => post<Settings>("api/settings", changes);
 export const setHelper = (key: string, value: unknown) => post<Status>("api/helper", { key, value });
+export const batteryBoost = (body: { kwh: number | null; hours: number; now?: boolean } | { cancel: true }) =>
+  post<Status>("api/battery_boost", body);
 export const replan = () => post<Status>("api/replan");
 export const searchEntities = (q: string) => get<EntityOption[]>(`api/entities?q=${encodeURIComponent(q)}`);
 export const getReview = (day?: string) => get<Review>(`api/review${day ? `?day=${day}` : ""}`);
