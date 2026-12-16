@@ -57,7 +57,8 @@ class Executor:
         self.last_actions: list[Action] = []
         self.overrides: list[dict] = []  # keren dat iets anders onze Victron-instelling veranderde
         self._zappi_streak: dict = {"desired": None, "count": 0, "since": 0.0}
-        self.zappi_stuck: dict | None = None  # Zappi neemt opdrachten niet aan (zie ZAPPI_STUCK_WRITES)
+        self.zappi_stuck: dict | None = None
+        self._floor_ratchet: int | None = None  # bodem: minimum dat we zetten zolang de accu er nog onder zit  # Zappi neemt opdrachten niet aan (zie ZAPPI_STUCK_WRITES)
 
     def live(self, component: str, master: bool = True) -> bool:
         return master and getattr(self.cfg.control, component, False)
@@ -98,18 +99,29 @@ class Executor:
         self.last_actions = [x for x in self.last_actions if x.component != "dvcc"] + [a]
         return a
 
-    async def apply_floor(self, master: bool = True) -> Action | None:
+    async def apply_floor(self, master: bool = True, soc: float | None = None) -> Action | None:
         """Bodem: het ESS-minimum van de Victron op de ingestelde waarde houden.
 
-        Mag alleen als de ESS-stand live staat (zelfde onderdeel van de Victron). Bij uitzetten wordt
-        het niet teruggezet: een hogere bodem is altijd veilig.
+        Zit de accu er nog onder, dan niet meteen de bodem zetten: de Victron laadt dan zelf direct
+        bij, ook als de stroom duur is (zo ging het op 16 dec 2026: van 1% meteen laden om 09:00).
+        Dan het minimum op de huidige stand, en mee omhoog als de accu (goedkoop, volgens plan)
+        voller wordt, tot de bodem. Mag alleen als de ESS-stand live staat. Bij uitzetten wordt het
+        niet teruggezet: een hogere bodem is altijd veilig.
         """
         floor = self.cfg.battery_floor_pct
         if not floor or floor <= 0:
             return None
         value = int(round(min(50.0, floor)))
-        a = Action("min_soc", value, self._actual("min_soc"),
-                   f"bodem: accu niet verder ontladen dan {value}%", self.live("ess", master))
+        why = f"bodem: accu niet verder ontladen dan {value}%"
+        if soc is not None and soc < value:
+            # Alleen omhoog: zakt de stand een fractie (meetruis, rond het minimum), dan niet mee omlaag
+            value = min(value, max(0, int(soc), self._floor_ratchet or 0))
+            self._floor_ratchet = value
+            why = (f"bodem {int(round(floor))}%, accu staat op {soc:.0f}%: minimum op {value}% zodat de Victron "
+                   "niet meteen (duur) bijlaadt; gaat mee omhoog als de accu voller wordt")
+        else:
+            self._floor_ratchet = None
+        a = Action("min_soc", value, self._actual("min_soc"), why, self.live("ess", master))
         await self._run(a)
         self.last_actions = [x for x in self.last_actions if x.component != "min_soc"] + [a]
         return a

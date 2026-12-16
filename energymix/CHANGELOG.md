@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.77
+- Bodem: stond de accu nog onder de bodem (bv. 1% bij een bodem van 10%), dan zette de add-on het
+  ESS-minimum meteen op 10% en laadde de Victron direct bij, ook als de stroom duur was. Nu zet hij het
+  minimum op de huidige stand en gaat het mee omhoog als de accu voller wordt (in de goedkope uren
+  volgens de planning), tot de bodem. Zo ontlaadt hij niet verder, maar laadt hij ook niet duur bij.
 ## 0.2.76
 - Nieuwe kaart "Accu gezond houden" onder Bijsturen.
 - **Bijladen**: kies 1, 5 of 10 kWh of "tot 100%", en wanneer: **Nu** (meteen op vol vermogen, wat de
