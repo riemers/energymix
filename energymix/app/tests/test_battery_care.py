@@ -49,6 +49,22 @@ async def test_executor_sets_victron_minimum_to_floor(tmp_path):
     assert [(d.component, d.desired) for d in done] == [("min_soc", 10)]
 
 
+async def test_floor_below_soc_rises_with_battery_instead_of_charging_now(tmp_path):
+    # Accu op 1%: niet meteen 10% zetten, anders laadt de Victron direct (dure) stroom bij
+    v = ReadbackVictron()
+    v.now["min_soc"] = 1.0
+    ex = Executor(Config(control=Control(ess=True), battery_floor_pct=10), None, v, Store(tmp_path / "t.db"))
+    a = await ex.apply_floor(soc=1.0)
+    assert a.desired == 1 and v.writes == []
+    await ex.apply_floor(soc=4.6)
+    assert v.writes == [("min_soc", 4)]
+    ex._last_written = {k: (val, 0) for k, (val, _) in ex._last_written.items()}
+    await ex.apply_floor(soc=3.9)  # zakt een fractie: minimum blijft 4
+    assert v.writes == [("min_soc", 4)]
+    await ex.apply_floor(soc=12)
+    assert v.writes[-1] == ("min_soc", 10)
+
+
 async def test_floor_zero_or_shadow_leaves_victron_alone(tmp_path):
     v = ReadbackVictron()
     ex = Executor(Config(control=Control(ess=True), battery_floor_pct=0), None, v, Store(tmp_path / "t.db"))

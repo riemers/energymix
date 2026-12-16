@@ -649,7 +649,7 @@ class Engine:
         if self.plan.now and self.ha.connected.is_set():
             dvcc = self.regulator.step(self.plan.now, self.state)
             await self.executor.apply(self.plan.now, self.master, dvcc, self._export_step())
-            await self.executor.apply_floor(self.master)
+            await self.executor.apply_floor(self.master, self.state.soc if self.state else None)
             try:
                 await self.publish()
             except Exception as e:  # noqa: BLE001
