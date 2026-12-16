@@ -1,6 +1,6 @@
 # Changelog
 
-## Nog niet uitgebracht
+## 0.2.76
 - Nieuwe kaart "Accu gezond houden" onder Bijsturen.
 - **Bijladen**: kies 1, 5 of 10 kWh of "tot 100%", en wanneer: **Nu** (meteen op vol vermogen, wat de
   stroom ook kost), vóór 07:00, binnen 12 of 24 uur. Dan laadt hij in de goedkoopste kwartieren tot dat
