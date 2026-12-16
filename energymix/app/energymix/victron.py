@@ -49,6 +49,7 @@ class Victron:
             "dvcc": f"W/{p}/settings/0/Settings/SystemSetup/MaxChargeCurrent",
             "feed_in": f"W/{p}/vebus/{self.vebus}/Hub4/DisableFeedIn",
             "setpoint": f"W/{p}/settings/0/Settings/CGwacs/AcPowerSetPoint",
+            "min_soc": f"W/{p}/settings/0/Settings/CGwacs/BatteryLife/MinimumSocLimit",
         }[kind]
 
     def setting_path(self, kind: str) -> str | None:
@@ -57,6 +58,7 @@ class Victron:
             "ess": "settings/0/Settings/CGwacs/BatteryLife/State",
             "dvcc": "settings/0/Settings/SystemSetup/MaxChargeCurrent",
             "setpoint": "settings/0/Settings/CGwacs/AcPowerSetPoint",
+            "min_soc": "settings/0/Settings/CGwacs/BatteryLife/MinimumSocLimit",
         }.get(kind)
 
     def setting(self, kind: str) -> float | None:

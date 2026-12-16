@@ -28,7 +28,7 @@ export default function Exact({ plan, tz }: { plan: Plan; tz: string }) {
       title="Exacte berekening"
       right={
         <span className={`text-[11px] ${x.adopted ? "text-emerald-300" : "text-slate-500"}`}>
-          {x.adopted ? "in gebruik" : x.kept_reason === "cheap_fill" ? "vulregel gaat voor" : "rekent mee, stuurt niet"}
+          {x.adopted ? "in gebruik" : x.kept_reason === "cheap_fill" ? "vulregel gaat voor" : x.kept_reason === "forced" ? "bijladen/onderhoud gaat voor" : "rekent mee, stuurt niet"}
         </span>
       }
     >

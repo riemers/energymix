@@ -21,7 +21,7 @@ from .executor import Executor
 from .forecast import house_per_slot, pv_per_slot
 from .ha import HomeAssistant
 from .phases import headroom_a, victron_phase_idx
-from .planner import CarState, Forecast, Plan, State, floor_pct, make_plan, plan_floor_pct
+from .planner import FULL_SOC, CarState, Forecast, Plan, State, floor_pct, make_plan, plan_floor_pct
 from .prices import PriceSlot, slot_at
 from .regulator import ExportRegulator, Regulator
 from .store import Store
@@ -120,6 +120,8 @@ class Engine:
         self.state_at: datetime | None = None
         self._master_seen = False
         self._boost_plugged = False
+        self.battery_boost: dict | None = store.get_kv("battery_boost")  # "bijladen"-knop
+        self._last_full: tuple[float, str | None] = (0.0, None)
         self.ha.on_change(self._on_ha_change)
 
     @property
@@ -332,6 +334,8 @@ class Engine:
                 )
         elif st.soc is not None:
             self.sources["soc"] = "HA"
+        st.last_full = self.last_full(st.soc)
+        st.boost = self.battery_boost
         # Zonnepanelen: de Envoy is leidend; de Victron PV-omvormer alleen als reserve
         # (die valt soms weg). Geen entity ingesteld: zoek de Envoy-sensor zelf op.
         pv_eid = c.pv_power_entity or suggest(self.ha.states, "pv_power_entity") or ""
@@ -347,6 +351,54 @@ class Engine:
         if st.house_w is None and st.grid_w is not None:
             st.house_w = (st.pv_w or 0) + st.grid_w - (st.battery_w or 0) - (st.zappi_w or 0)
         return st
+
+    def last_full(self, soc: float | None) -> str | None:
+        """Wanneer was de accu voor het laatst vol? Uit de metingen, hooguit eens per 10 minuten opgezocht."""
+        now = time.time()
+        if soc is not None and soc >= FULL_SOC:
+            iso = datetime.now(timezone.utc).isoformat()
+            self._last_full = (now, iso)
+            return iso
+        if now - self._last_full[0] >= 600:
+            try:
+                t = self.store.last_full(FULL_SOC)
+                self._last_full = (now, t.isoformat() if t else None)
+            except Exception as e:  # noqa: BLE001
+                log.warning("Laatst vol opzoeken: %s", e)
+        return self._last_full[1]
+
+    def set_battery_boost(self, kwh: float | None, deadline: datetime | None, now: bool = False) -> dict | None:
+        """"Bijladen"-knop: kwh None = tot 100%; kwh 0 of geen deadline = annuleren."""
+        st = self.state
+        if not kwh and kwh is not None or deadline is None or st is None or st.soc is None:
+            self.battery_boost = None
+        else:
+            cap = self.cfg.battery_capacity_kwh or 1
+            goal = 100.0 if kwh is None else min(100.0, st.soc + kwh / cap * 100)
+            self.battery_boost = {
+                "kwh": round(kwh if kwh is not None else (100 - st.soc) / 100 * cap, 1),
+                "goal_soc": round(goal, 1), "soc_start": round(st.soc, 1),
+                "deadline": deadline.astimezone(timezone.utc).isoformat(),
+                "created": datetime.now(timezone.utc).isoformat(),
+                "now": now,  # meteen op vol vermogen, niet in de goedkoopste uren
+            }
+        self.store.set_kv("battery_boost", self.battery_boost)
+        return self.battery_boost
+
+    def _boost_done(self, now: datetime) -> None:
+        """Bijladen klaar (niveau gehaald) of de tijd is om: terug naar het gewone plan."""
+        b, st = self.battery_boost, self.state
+        if not b or st is None or st.soc is None:
+            return
+        try:
+            over = datetime.fromisoformat(b["deadline"]) <= now
+        except (KeyError, ValueError):
+            over = True
+        if over or st.soc >= float(b.get("goal_soc", 0)) - 0.5:
+            log.info("Bijladen %s: accu %.0f%% (doel %s%%)", "verlopen" if over else "klaar", st.soc, b.get("goal_soc"))
+            self.battery_boost = None
+            self.store.set_kv("battery_boost", None)
+            st.boost = None
 
     def _car_details(self, st: State) -> None:
         """Tesla-gegevens per auto (accu %, laadlimiet, tijd tot vol, laadsnelheid) + leren."""
@@ -584,6 +636,7 @@ class Engine:
         now = datetime.now(timezone.utc)
         self.state = self.collect()
         await self._boost_auto_off()
+        self._boost_done(now)
         history = list({p.start: p for p in [*self.store.price_history(8), *self.prices]}.values())
         # In een thread: de exacte berekening kan op een Raspberry Pi een paar seconden duren, en de
         # live-lus (elke 2 s) moet blijven lopen
@@ -596,6 +649,7 @@ class Engine:
         if self.plan.now and self.ha.connected.is_set():
             dvcc = self.regulator.step(self.plan.now, self.state)
             await self.executor.apply(self.plan.now, self.master, dvcc, self._export_step())
+            await self.executor.apply_floor(self.master)
             try:
                 await self.publish()
             except Exception as e:  # noqa: BLE001
@@ -614,6 +668,10 @@ class Engine:
                 self.cfg = self.executor.cfg = self.regulator.cfg = self.export_regulator.cfg = eff
         self.state = self.collect()
         self.state_at = datetime.now(timezone.utc)
+        if self.battery_boost:
+            self._boost_done(self.state_at)
+            if not self.battery_boost:
+                self._wake.set()  # bijladen klaar: direct opnieuw plannen
         if self.cfg.car_boost:
             before = self.cfg.car_boost
             await self._boost_auto_off()

@@ -34,12 +34,15 @@ CREATE TABLE IF NOT EXISTS plans_kept (ts TEXT PRIMARY KEY, day TEXT, kind TEXT,
 CREATE INDEX IF NOT EXISTS plans_kept_day ON plans_kept (day);
 -- Achteraf-berekening per dag (cache, opnieuw als HINDSIGHT_VERSION verandert)
 CREATE TABLE IF NOT EXISTS day_hindsight (day TEXT PRIMARY KEY, version INTEGER, data TEXT, updated TEXT);
+-- Losse waarden die een herstart moeten overleven (bv. een lopende "bijladen"-opdracht)
+CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 """
 QUARTER_COLS = ["minutes", "soc", "soc_first", "soc_last", "soc_min", "soc_max", "pv_kwh", "house_kwh", "car_kwh",
                 "grid_in_kwh", "grid_out_kwh", "batt_in_kwh", "batt_out_kwh", "nob_in_kwh", "nob_out_kwh", "price"]
 SAMPLE_KEEP_DAYS = 90  # minuten; daarna alleen nog de kwartieren
 PLAN_KEEP_DAYS = 30  # alle plannen; daarna alleen de bewaarde dagplannen
 QUARTER = timedelta(minutes=15)
+FULL_SOC = 99.0  # vanaf hier telt de accu als "vol" (onderhoud: cellen balanceren bovenin)
 
 
 def quarter_start(t: datetime) -> datetime:
@@ -497,6 +500,32 @@ class Store:
         self.db.commit()
 
     # ------------------------------------------------------------- beslissingen
+    def get_kv(self, key: str):
+        row = self.db.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
+        return json.loads(row["value"]) if row else None
+
+    def set_kv(self, key: str, value) -> None:
+        if value is None:
+            self.db.execute("DELETE FROM kv WHERE key = ?", (key,))
+        else:
+            self.db.execute("INSERT OR REPLACE INTO kv VALUES (?,?)", (key, json.dumps(value)))
+        self.db.commit()
+
+    def last_full(self, threshold: float = FULL_SOC) -> datetime | None:
+        """Wanneer stond de accu voor het laatst (bijna) op 100%? Minuten, anders het kwartierarchief."""
+        found = []
+        for sql in ("SELECT max(ts) AS m FROM samples WHERE soc >= ?", "SELECT max(ts) AS m FROM quarters WHERE soc_max >= ?"):
+            m = self.db.execute(sql, (threshold,)).fetchone()["m"]
+            if m:
+                t = datetime.fromisoformat(m)
+                found.append(t if t.tzinfo else t.replace(tzinfo=timezone.utc))
+        if found:
+            return max(found)
+        # Nooit vol gezien: dan telt het begin van de metingen (al zo lang niet vol)
+        first = [self.db.execute(f"SELECT min(ts) AS m FROM {t}").fetchone()["m"] for t in ("quarters", "samples")]
+        first = [datetime.fromisoformat(m) for m in first if m]
+        return min(t if t.tzinfo else t.replace(tzinfo=timezone.utc) for t in first) if first else None
+
     def log_decision(self, component: str, value, previous, reason: str, executed: bool) -> None:
         self.db.execute(
             "INSERT INTO decisions (ts, component, value, previous, reason, executed) VALUES (?,?,?,?,?,?)",

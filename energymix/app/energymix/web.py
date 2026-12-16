@@ -24,7 +24,9 @@ EDITABLE = [
     ("battery_power_entity", "Accu vermogen (+ = laden)", "entity", "Accu"),
     ("battery_capacity_kwh", "Bruikbare capaciteit (kWh)", "number", "Accu"),
     ("battery_capacity_mode", "Capaciteit", "select:measured,fixed", "Accu"),
+    ("battery_floor_pct", "Bodem: ESS-minimum van de Victron op (%, bv. 10; 0 = Victron-instelling laten)", "number", "Accu"),
     ("battery_margin_pct", "Marge boven het ESS-minimum (%, bv. 5)", "number", "Accu"),
+    ("maintenance_days", "Onderhoud: helemaal vol laden als hij zoveel dagen niet vol was (bv. 14; 0 = uit)", "number", "Accu"),
     ("dvcc_max_charge_current", "DVCC max (A)", "number", "Accu"),
     ("dvcc_step_a", "DVCC stapgrootte (A)", "number", "Accu"),
     ("pv_power_entity", "Zonnepanelen vermogen", "entity", "Zon"),
@@ -329,6 +331,28 @@ def create_app(engine: Engine) -> web.Application:
         await engine.cycle()
         return web.json_response(status_body())
 
+    async def battery_boost(req: web.Request) -> web.Response:
+        """Bijladen-knop: {"kwh": 5 | null (= tot 100%), "hours": 12, "now": false} of {"cancel": true}.
+
+        "now": meteen laden, ongeacht de prijs (hours is dan alleen de uiterste tijd).
+        """
+        body = await req.json()
+        if body.get("cancel"):
+            engine.set_battery_boost(0, None)
+        else:
+            try:
+                hours = float(body.get("hours") or 12)
+                kwh = None if body.get("kwh") is None else float(body["kwh"])
+            except (TypeError, ValueError):
+                raise web.HTTPBadRequest(text="kwh en hours moeten getallen zijn")
+            if kwh is not None and not 0 < kwh <= 200 or not 0.5 <= hours <= 48:
+                raise web.HTTPBadRequest(text="kwh 0-200, hours 0,5-48")
+            deadline = datetime.now(timezone.utc) + timedelta(hours=hours)
+            if engine.set_battery_boost(kwh, deadline, bool(body.get("now"))) is None:
+                raise web.HTTPServiceUnavailable(text="accuniveau nog onbekend")
+        await engine.cycle()
+        return web.json_response(status_body())
+
     async def entities(req: web.Request) -> web.Response:
         q = req.query.get("q", "").lower()
         domain = req.query.get("domain", "")
@@ -366,6 +390,7 @@ def create_app(engine: Engine) -> web.Application:
     app.router.add_get("/api/settings", get_settings)
     app.router.add_post("/api/settings", post_settings)
     app.router.add_post("/api/helper", post_helper)
+    app.router.add_post("/api/battery_boost", battery_boost)
     app.router.add_get("/api/entities", entities)
     app.router.add_get("/", index)
     app.router.add_get("/icon.png", icon)

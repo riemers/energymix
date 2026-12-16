@@ -81,6 +81,8 @@ class CarState:
 class State:
     soc: float | None = None
     min_soc: float | None = None  # ESS-minimum van de Victron (%), anders cfg.battery_min_soc
+    last_full: str | None = None  # laatst (bijna) 100% (ISO-tijd): voor de onderhoudslading
+    boost: dict | None = None  # "bijladen"-knop: {"kwh", "goal_soc", "deadline" (iso), "created" (iso)}
     solar_today_kwh: float | None = None
     solar_remaining_kwh: float | None = None
     solar_tomorrow_kwh: float | None = None
@@ -382,6 +384,14 @@ def make_plan(
             notes.append(f"Accu bewaren: {summary['empty_why']}")
         if summary.get("cheap_fill_why"):
             notes.append(f"Accu: {summary['cheap_fill_why']}")
+        for f in summary.get("forced") or []:
+            if f["kwh"] > 0.05:
+                at = f" (vol/klaar om {_fmt(datetime.fromisoformat(f['reached_at']), tz, now)})" if f.get("reached_at") else ""
+                notes.append(f"Accu: {f['why']}: {f['kwh']:.0f} kWh van het net{at}")
+        if summary.get("maintenance_note"):
+            notes.append(f"Accu: {summary['maintenance_note']}")
+        summary["maintenance"] = maintenance_status(cfg, state, now)
+        summary["floor_pct"] = floor_pct(cfg, state)
         if summary.get("grid_charge_skip"):
             notes.append(f"Accu: {summary['grid_charge_skip']}")
         if not cfg.hold_enabled and summary["hold_value_eur"] >= 0.05:
@@ -881,9 +891,78 @@ RUNWAY_CASES = {"expected": (1.0, 1.0), "early": (1.2, 0.7), "late": (0.85, 1.3)
 
 
 def floor_pct(cfg, state: State) -> float:
-    """Tot waar ontlaadt de accu voor het huis: het ESS-minimum van de Victron, anders de instelling."""
+    """Tot waar ontlaadt de accu voor het huis: het ESS-minimum van de Victron, anders de instelling.
+
+    Staat er een bodem ingesteld, dan zet de add-on de Victron daarop; tot de Victron dat terugmeldt
+    rekenen we al met de bodem.
+    """
     v = state.min_soc if state.min_soc is not None else cfg.battery_min_soc
+    if cfg.battery_floor_pct and cfg.battery_floor_pct > 0:
+        v = max(v, min(50.0, cfg.battery_floor_pct))
     return max(0.0, min(100.0, v))
+
+
+FULL_SOC = 99.0  # vanaf hier telt de accu als vol
+FORCE_WINDOW_H = 8  # bijladen/onderhoud: laden binnen zoveel uur vóór het moment dat het niveau gehaald moet zijn
+ABSORB_SLOTS = 4  # onderhoud: na het volladen nog zoveel kwartier vol houden (cellen balanceren bovenin)
+MAINT_WAIT_KNOWN_H = 20  # onderhoud: wachten op de prijzen van morgen, tenzij hij al een dag te laat is
+
+
+def maintenance_status(cfg, state: State, now: datetime) -> dict:
+    """Hoe lang geleden was de accu vol, en wanneer moet hij weer?"""
+    days = cfg.maintenance_days
+    last = datetime.fromisoformat(state.last_full) if state.last_full else None
+    out: dict = {"enabled": bool(days and days > 0), "every_days": days, "last_full": state.last_full}
+    if last:
+        age = (now - last).total_seconds() / 86400
+        out["days_since"] = round(age, 1)
+        if days and days > 0:
+            out["due_at"] = (last + timedelta(days=days)).isoformat()
+            out["due"] = age >= days
+    else:
+        out["days_since"] = None  # onbekend (nog geen metingen): niet zomaar volladen
+        out["due"] = False
+    return out
+
+
+def force_goals(cfg, state: State, now: datetime, plans: list[SlotPlan], tz) -> tuple[list[dict], str]:
+    """Niveaus die de accu moet halen: de "bijladen"-knop en de onderhoudslading.
+
+    Elk doel: {"kind", "goal_pct", "last" (laatste slot-index), "why"}. Plus een korte notitie als
+    het onderhoud nog even wacht.
+    """
+    goals: list[dict] = []
+    note = ""
+    if state.soc is None or not plans:
+        return goals, note
+    b = state.boost
+    if b:
+        try:
+            goal = min(100.0, float(b.get("goal_soc") or 0))
+            dl = datetime.fromisoformat(b["deadline"])
+        except (KeyError, TypeError, ValueError):
+            goal, dl = 0.0, now
+        if goal > state.soc + 0.5 and dl > now:
+            last = max((k for k in range(len(plans)) if plans[k].end <= dl + timedelta(minutes=1)), default=None)
+            if last is not None:
+                kwh = float(b.get("kwh") or 0)
+                what = "tot 100%" if goal >= 100 else f"{kwh:.0f} kWh, naar {goal:.0f}%"
+                when = "nu meteen" if b.get("now") else f"klaar vóór {_fmt(dl, tz, now)}"
+                goals.append({"kind": "boost", "goal_pct": goal, "last": last, "now": bool(b.get("now")),
+                              "why": f"bijladen op verzoek ({what}, {when})"})
+    m = maintenance_status(cfg, state, now)
+    if m["enabled"] and m.get("due") and state.soc < FULL_SOC and cfg.grid_charge_enabled:
+        age = m.get("days_since")
+        since = f"{age:.0f} dagen niet vol"
+        known_h = (plans[-1].end - now).total_seconds() / 3600
+        overdue = age >= cfg.maintenance_days + 1
+        if known_h >= MAINT_WAIT_KNOWN_H or overdue:
+            if not any(g["kind"] == "boost" and g["goal_pct"] >= 100 for g in goals):
+                goals.append({"kind": "maintenance", "goal_pct": 100.0, "last": len(plans) - 1,
+                              "why": f"onderhoud: {since}, één keer helemaal vol zodat de cellen balanceren"})
+        else:
+            note = f"onderhoud: {since}; wacht op de prijzen van morgen om het goedkoopste moment te kiezen"
+    return goals, note
 
 
 def plan_floor_pct(cfg, state: State) -> float:
@@ -1775,6 +1854,111 @@ def _plan_battery(cfg, tz, now, slots, plans: list[SlotPlan], state: State, fc: 
                 if not pricey:
                     break
 
+    # Bijladen (knop) en onderhoud (af en toe vol): de accu moet uiterlijk in slot "last" een
+    # niveau halen. Kies het moment j waarvoor de goedkoopste kwartieren in de uren ervoor dat het
+    # goedkoopst halen (gemiddelde prijs per kWh), laad daar, en vul bij tot de simulatie het haalt.
+    forced: list[dict] = []
+    absorb: set[int] = set()
+    goals, maint_note = force_goals(cfg, state, now, plans, tz)
+    for goal in goals:
+        goal_e = cap * min(100.0, goal["goal_pct"]) / 100
+        need_e = goal_e - 0.2
+        last = min(goal["last"], n - 1)
+        # Haalt het gewone plan het al? Dan niets extra (bij "Nu" telt alleen: zo snel mogelijk)
+        if not goal.get("now") and any(cur.soc_e[j] >= need_e for j in range(last + 1)):
+            continue
+
+        asap = goal.get("now", False)
+        # Venster: minstens FORCE_WINDOW_H, en ruim (1,5×) de tijd die het laden kost
+        rate = sorted(step_charge[k] / max(EPS, _hours(plans[k])) for k in range(last + 1))[(last + 1) // 2]
+        need_h = (goal_e - min(cur.soc_e[: last + 1])) / eff_c / max(EPS, rate)
+        win_h = max(FORCE_WINDOW_H, 1.5 * need_h)
+        wide = False
+
+        def window(j: int) -> list[int]:
+            if asap or wide:
+                return [k for k in range(j + 1) if asap or eco[k] <= EPS]  # "Nu": vanaf nu, ook als de auto laadt
+            t0 = plans[j].end - timedelta(hours=win_h)
+            return [k for k in range(j + 1) if plans[k].start >= t0 and eco[k] <= EPS]
+
+        def order(ks: list[int]) -> list[int]:
+            return ks if asap else sorted(ks, key=lambda k: (plans[k].price, k))
+
+        best = None
+        for j in range(last + 1):
+            short = (goal_e - cur.soc_e[j]) / eff_c
+            ks = order(window(j))
+            got, cost = 0.0, 0.0
+            for k in ks:
+                d = min(step_charge[k] - gc[k], short - got)
+                if d <= EPS:
+                    continue
+                got += d
+                cost += d * plans[k].price
+                if got >= short - EPS:
+                    break
+            if got < short - 0.3:
+                continue
+            avg = cost / got if got > EPS else 0.0
+            if best is None or avg < best[0] - 1e-6:
+                best = (avg, j)
+            if asap:
+                break  # het eerste moment dat het kan
+        if best is None:
+            # Niet haalbaar binnen het venster: dan zoveel mogelijk in de goedkoopste uren ervoor
+            best, wide = (0.0, last), True
+        j = best[1]
+        ks = order(window(j))
+        for k in range(j + 1):
+            max_e[k] = max(max_e[k], goal_e)
+        added = 0.0
+        spent: set[int] = set()
+        for _ in range(4 * len(ks) + 4):
+            short = (goal_e - cur.soc_e[j]) / eff_c
+            if short <= 0.2:
+                break
+            k = next((k for k in ks if k not in spent and gc[k] < step_charge[k] - EPS), None)
+            if k is None:
+                break
+            keep = (gc[k], hold[k])
+            gc[k] = min(step_charge[k], gc[k] + short)
+            hold[k] = False
+            sim = simulate()
+            applied = sim.imp[k] - cur.imp[k]
+            if applied < 0.05:
+                # Hier past niets bij (accu loopt al vol of laadstroom is bezet): volgende kwartier
+                gc[k], hold[k] = keep
+                spent.add(k)
+                continue
+            gc[k] = keep[0] + applied  # alleen wat er echt bijkomt
+            cur = sim
+            added += applied
+            charge_why[k] = f"{goal['why']}: laden à €{plans[k].price:.3f}"
+            if gc[k] >= step_charge[k] - EPS or applied < short - 0.05:
+                spent.add(k)
+        cur = simulate()
+        if goal["kind"] == "maintenance" and cur.soc_e[j] >= need_e:
+            # Even vol houden: de BMS balanceert de cellen in de absorptiefase
+            for k in range(j + 1, min(n, j + 1 + ABSORB_SLOTS)):
+                if gc[k] <= EPS and eco[k] <= EPS:
+                    gc[k] = min_e[k]
+                    hold[k] = False
+                    max_e[k] = max(max_e[k], goal_e)
+                    charge_why[k] = "onderhoud: accu vol houden zodat de cellen balanceren"
+                    absorb.add(k)
+            cur = simulate()
+        cur_total = total(cur)
+        reached = next((i for i in range(last + 1) if cur.soc_e[i] >= need_e), None)
+        forced.append({
+            "kind": goal["kind"], "goal_pct": round(goal["goal_pct"], 1), "kwh": round(added, 1),
+            "why": goal["why"],
+            "reached_at": plans[reached].end.isoformat() if reached is not None else None,
+            "avg_price": round(sum(min(gc[k], cur.imp[k]) * plans[k].price for k in ks) /
+                               max(EPS, sum(min(gc[k], cur.imp[k]) for k in ks)), 4) if ks else None,
+            "from": next((plans[k].start.isoformat() for k in range(j + 1) if k in ks and gc[k] > EPS), None),
+        })
+    forced_kwh = sum(f["kwh"] for f in forced)
+
     # Exacte berekening: hetzelfde probleem in één rekenmodel (alle kwartieren tegelijk). De uitkomst
     # wordt met dezelfde simulatie nagerekend als de stap-voor-stap planning, zodat de vergelijking
     # eerlijk is. Bij planner_mode "exact" neemt hij die planning over als hij echt goedkoper is.
@@ -1793,7 +1977,9 @@ def _plan_battery(cfg, tz, now, slots, plans: list[SlotPlan], state: State, fc: 
             margin_e, eff_c, eff_d, eff_rt, terminal_value, cheap_limit, now, allow_hold, min_e,
             gc, hold, ex, sim_at, total, cur_total, tz)
         # "Onder de vulprijs vol laden" is een eigen regel van je instellingen: dan blijft de gewone planning staan
-        if adopt is not None and fill_kwh > EPS:
+        if adopt is not None and forced_kwh > EPS:
+            exact_info["kept_reason"] = "forced"
+        elif adopt is not None and fill_kwh > EPS:
             exact_info["kept_reason"] = "cheap_fill"
         elif adopt is not None and cfg.planner_mode == "exact":
             gc[:], hold[:], ex[:] = adopt
@@ -1831,7 +2017,7 @@ def _plan_battery(cfg, tz, now, slots, plans: list[SlotPlan], state: State, fc: 
         gc[:], hold[:] = keep_gc, keep_hold
         value = max(0.0, total(alt_sim) - cur_total)
         for i in through:
-            if gc[i] > EPS:
+            if gc[i] > EPS and i not in absorb:
                 charge_why[i] = f"accu vol: huis direct van het net (€{plans[i].price:.3f}), accu sparen voor later"
         # Wat is een kWh die zo in de accu blijft later waard? Het verschil tussen beide planningen
         # plus wat het net nu kost, per kWh die het huis nu van het net haalt. Dat verdeelt de winst
@@ -2022,10 +2208,12 @@ def _plan_battery(cfg, tz, now, slots, plans: list[SlotPlan], state: State, fc: 
             "soc_min_at": plans[lowest].start.isoformat() if lowest is not None else None,
             "empty_at": plans[empty_idx].start.isoformat() if empty_idx is not None else None,
             "empty_why": why_empty.lstrip("; "),
-            "grid_charge_skip": "" if margin_kwh > EPS or fill_kwh > EPS else skip_why,
+            "grid_charge_skip": "" if margin_kwh > EPS or fill_kwh > EPS or forced_kwh > EPS else skip_why,
             "margin_charge_kwh": round(margin_kwh, 1),
             "cheap_fill_kwh": round(fill_kwh, 1),
             "cheap_fill_why": fill_note,
+            "forced": forced,
+            "maintenance_note": maint_note,
             "passthrough": passthrough,
             "exact": exact_info,
             "end_value_eur_kwh": round(terminal_value, 4),

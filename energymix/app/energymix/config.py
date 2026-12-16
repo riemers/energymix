@@ -130,6 +130,12 @@ class Config:
     battery_reserve_soc: float = 30
     battery_min_soc: float = 10  # ESS-minimum als de Victron het niet doorgeeft
     battery_margin_pct: float = 5  # zoveel procent boven het ESS-minimum blijven (prognose kan tegenvallen)
+    # Bodem: de add-on zet het ESS-minimum van de Victron hierop (0 = de Victron-instelling laten staan).
+    # Een LiFePO4 dagen op 1% (cellen ~2,8 V) geeft low-battery alarmen en laat geen noodstroom over.
+    battery_floor_pct: float = 10
+    # Onderhoud: is de accu zoveel dagen niet vol (100%) geweest, dan één keer vol laden in de
+    # goedkoopste uren. Cellen balanceren alleen bovenin. 0 = uit.
+    maintenance_days: int = 14
     house_load_default_w: float = 600
 
     # Prijzen en strategie

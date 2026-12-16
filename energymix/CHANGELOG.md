@@ -1,5 +1,19 @@
 # Changelog
 
+## Nog niet uitgebracht
+- Nieuwe kaart "Accu gezond houden" onder Bijsturen.
+- **Bijladen**: kies 1, 5 of 10 kWh of "tot 100%", en wanneer: **Nu** (meteen op vol vermogen, wat de
+  stroom ook kost), vóór 07:00, binnen 12 of 24 uur. Dan laadt hij in de goedkoopste kwartieren tot dat
+  moment. Eenmalig: als het niveau gehaald is (of de tijd om is) gaat hij terug naar het gewone plan.
+  Annuleren kan op de kaart. Blijft bewaard over een herstart.
+- **Onderhoud**: LiFePO4-cellen balanceren alleen bovenin. Was de accu 14 dagen niet vol (instelling
+  `maintenance_days`, 0 = uit), dan laadt hij één keer tot 100% in de goedkoopste uren en houdt hem
+  daarna een uur vol (keep charged). Vóór 13:00 wacht hij op de prijzen van morgen, tenzij hij al een
+  dag te laat is. De kaart toont wanneer hij laatst vol was en wanneer het weer moet.
+- **Bodem** (`battery_floor_pct`, standaard 10%): de add-on zet het ESS-minimum van de Victron hierop
+  (als de ESS-stand live staat) en zet het terug als iets anders het verandert. Op 1% stonden de
+  cellen dagen op 2,8 V, kwam er een low-battery alarm in VRM en was er geen noodstroom meer.
+  0 = de Victron-instelling laten staan.
 ## 0.2.75
 - Nieuwe sensor `sensor.energymix_widget` voor een widget op de iPhone. De waarde is de prijs nu; in de
   attributen staan de uurprijzen van vandaag en morgen, of vandaag en morgen duur, gemiddeld of goedkoop

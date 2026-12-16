@@ -20,7 +20,7 @@ log = logging.getLogger(__name__)
 
 REASSERT_SECONDS = 3600  # Victron-instellingen zonder terugkoppeling eens per uur opnieuw zetten
 ECHO_SECONDS = 20  # zo lang na schrijven nog niet teruglezen: de GX moet de nieuwe waarde eerst melden
-READBACK = ("ess", "dvcc", "setpoint")  # instellingen die we van de Victron terug kunnen lezen
+READBACK = ("ess", "dvcc", "setpoint", "min_soc")  # instellingen die we van de Victron terug kunnen lezen
 OVERRIDE_PREFIX = "teruggezet, Victron stond op "
 # ESS BatteryLife/State: 10 = "Optimized zonder BatteryLife". De Victron schakelt zelf naar 11
 # (accu op minimum-SoC) en 12 (bijladen vanaf minimum) en weer terug. Dat zijn dus geen
@@ -96,6 +96,22 @@ class Executor:
         a = Action("dvcc", value, self._actual("dvcc"), reason, self.live("dvcc", master))
         await self._run(a)
         self.last_actions = [x for x in self.last_actions if x.component != "dvcc"] + [a]
+        return a
+
+    async def apply_floor(self, master: bool = True) -> Action | None:
+        """Bodem: het ESS-minimum van de Victron op de ingestelde waarde houden.
+
+        Mag alleen als de ESS-stand live staat (zelfde onderdeel van de Victron). Bij uitzetten wordt
+        het niet teruggezet: een hogere bodem is altijd veilig.
+        """
+        floor = self.cfg.battery_floor_pct
+        if not floor or floor <= 0:
+            return None
+        value = int(round(min(50.0, floor)))
+        a = Action("min_soc", value, self._actual("min_soc"),
+                   f"bodem: accu niet verder ontladen dan {value}%", self.live("ess", master))
+        await self._run(a)
+        self.last_actions = [x for x in self.last_actions if x.component != "min_soc"] + [a]
         return a
 
     async def apply_setpoint(self, value: int, reason: str, master: bool = True) -> Action:
