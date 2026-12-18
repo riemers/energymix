@@ -1,4 +1,4 @@
-ARG BUILD_FROM=ghcr.io/home-assistant/amd64-base-python:3.13-alpine3.22
+ARG BUILD_FROM=ghcr.io/home-assistant/amd64-base-python:3.15-alpine3.22
 
 # --- Frontend (React) bouwen ---
 FROM node:22-alpine AS frontend
