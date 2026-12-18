@@ -974,3 +974,20 @@ def test_cheap_fill_with_empty_battery_only_when_later_use_beats_the_losses():
     # Maar iets duurder (€0,245 -> €0,27-0,29): na ~20% verlies kost dat geld, dan niets doen
     meh = hourly(dec, [0.27] * 3 + [0.245] * 4 + [0.26, 0.27] + [0.29] * 15)
     assert make_plan(c, meh, st, dec + timedelta(minutes=5)).summary["cheap_fill_kwh"] == 0
+
+
+def test_cheap_fill_holds_the_charge_until_power_is_dear_enough():
+    # Met "Accu bewaren" aan: onder de grens wel laden, en de accu vasthouden tot de prijs het
+    # rendementsverlies terugverdient. In goedkopere uren komt het huis direct van het net.
+    dec = datetime(2026, 12, 18, tzinfo=TZ)
+    c = cfg(house_load_default_w=1500, arbitrage_min_spread=0.5, cheap_fill_price=0.25, battery_floor_pct=10,
+            hold_enabled=True, roundtrip_efficiency=0.8)
+    prices = hourly(dec, [0.27] * 3 + [0.245] * 4 + [0.26, 0.27] + [0.29] * 6 + [0.33] * 9)
+    plan = make_plan(c, prices, State(soc=10, solar_tomorrow_kwh=1), dec + timedelta(minutes=5))
+    assert plan.summary["cheap_fill_kwh"] > 10
+    h = {s.start.astimezone(TZ).hour: s for s in plan.slots}
+    # 07:00-15:00 (€0,26-0,29 < 0,245/0,8): bewaren, de stand zakt niet
+    assert h[14].soc >= h[7].soc - 0.5
+    assert "verlies terugverdient" in h[8].reasons["ess"]
+    # Vanaf 15:00 (€0,33) gebruikt het huis de accu
+    assert h[20].soc < h[14].soc - 5
