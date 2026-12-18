@@ -959,3 +959,14 @@ def test_exact_plan_picks_lower_reserve_only_when_it_pays():
     # Vast: hij blijft op 25%, maar laat wel zien wat lager zou opleveren
     fixed = _dec4("exact", battery_reserve_soc=25)
     assert fixed.summary["exact"]["reserve_pct"] == 25 and fixed.summary["exact"]["reserve_best_pct"] == 15
+
+
+def test_cheap_fill_when_battery_empty_and_rest_of_day_only_slightly_dearer():
+    # Accu leeg (10%), vannacht 4 uur net onder de grens, de rest van de dag maar iets duurder.
+    # Elke portie wordt overdag door het huis opgebruikt: dat is nuttig, dus wel laden
+    # (eerder telde alleen wat aan het eind nog in de accu zat, en laadde hij niets).
+    dec = datetime(2026, 12, 18, tzinfo=TZ)
+    prices = hourly(dec, [0.27] * 3 + [0.245] * 4 + [0.26, 0.27] + [0.29] * 15)
+    c = cfg(house_load_default_w=1500, arbitrage_min_spread=0.03, cheap_fill_price=0.25, battery_floor_pct=10)
+    plan = make_plan(c, prices, State(soc=10, solar_tomorrow_kwh=1), dec + timedelta(minutes=5))
+    assert plan.summary["cheap_fill_kwh"] > 10

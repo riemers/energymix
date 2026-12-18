@@ -1751,7 +1751,11 @@ def _plan_battery(cfg, tz, now, slots, plans: list[SlotPlan], state: State, fc: 
                 # Blijft het in de accu, of wordt het later bewust teruggeleverd? Dan nuttig. Drukt het
                 # alleen zonnestroom of later (goedkoper) laden weg, dan niet.
                 sold = sum(sim.exp[j] - cur.exp[j] for j in range(n) if ex[j] > EPS)
-                kept = sim.terminal_e - cur.terminal_e + max(0.0, sold) / eff_d
+                # Of het dekt later het huis in uren die duurder zijn dan dit laden: ook nuttig (de accu
+                # staat dan vol tot het duurder wordt). Minder bijladen elders telt niet: dat is verschuiven.
+                own = sum(cur.imp[j] - sim.imp[j] for j in range(n)
+                          if j != k and gc[j] <= EPS and plans[j].price > plans[k].price)
+                kept = sim.terminal_e - cur.terminal_e + max(0.0, sold) / eff_d + max(0.0, own) / eff_d
                 if applied < 0.05 or kept < 0.5 * applied * eff_c:
                     gc[k] -= d
                     todo.pop(0)
