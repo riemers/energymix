@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.78
+- Goedkoop vol laden (onder "Onder deze prijs meteen vol laden"): stond de accu (bijna) leeg, dan laadde
+  hij niets. Hij telde alleen wat er aan het eind van de planning nog in de accu zat, en een lege accu
+  gebruikt elke portie overdag weer op.
+- Nu laadt hij onder de grens wel, en met "Accu bewaren" aan houdt hij die lading vast tot de stroom
+  duur genoeg is om het rendementsverlies terug te verdienen (laadprijs ÷ rendement, bv. €0,245 → €0,29).
+  In goedkopere uren komt het huis direct van het net. Komt zo'n duur uur niet binnen de bekende prijzen,
+  dan blijft de lading gewoon in de accu voor de dagen erna.
 ## 0.2.77
 - Bodem: stond de accu nog onder de bodem (bv. 1% bij een bodem van 10%), dan zette de add-on het
   ESS-minimum meteen op 10% en laadde de Victron direct bij, ook als de stroom duur was. Nu zet hij het

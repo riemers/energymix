@@ -1733,6 +1733,19 @@ def _plan_battery(cfg, tz, now, slots, plans: list[SlotPlan], state: State, fc: 
                 max_e[k] = cap
             # Per portie, en alleen houden wat echt in de accu blijft: een portie die later
             # alleen zonnestroom wegdrukt (accu al vol als de zon komt) laat hij weg.
+            # Wat onder de grens geladen wordt, houdt de accu vast tot de stroom duur genoeg is om
+            # het rendementsverlies terug te verdienen: in goedkopere uren het huis direct van het net.
+            # Ook als dat pas na de bekende prijzen is: dan blijft het gewoon in de accu.
+            fill_hold: list[int] = []
+            if allow_hold:
+                top = max(plans[k].price for k in cheap_fill)
+                first = min(cheap_fill)
+                fill_hold = [j for j in range(first, n) if not hold[j] and gc[j] <= EPS and eco[j] <= EPS
+                             and plans[j].price * eff_rt < top]
+                for j in fill_hold:
+                    hold[j] = True
+                cur = simulate()
+                cur_total = total(cur)
             todo = list(cheap_fill)
             for _ in range(200):
                 short = goal_e - cur.terminal_e
@@ -1751,7 +1764,11 @@ def _plan_battery(cfg, tz, now, slots, plans: list[SlotPlan], state: State, fc: 
                 # Blijft het in de accu, of wordt het later bewust teruggeleverd? Dan nuttig. Drukt het
                 # alleen zonnestroom of later (goedkoper) laden weg, dan niet.
                 sold = sum(sim.exp[j] - cur.exp[j] for j in range(n) if ex[j] > EPS)
-                kept = sim.terminal_e - cur.terminal_e + max(0.0, sold) / eff_d
+                # Of het dekt later het huis in uren die duurder zijn dan dit laden: ook nuttig (de accu
+                # staat dan vol tot het duurder wordt). Minder bijladen elders telt niet: dat is verschuiven.
+                own = sum(cur.imp[j] - sim.imp[j] for j in range(n)
+                          if j != k and gc[j] <= EPS and plans[j].price * eff_c * eff_d > plans[k].price)
+                kept = sim.terminal_e - cur.terminal_e + max(0.0, sold) / eff_d + max(0.0, own) / eff_d
                 if applied < 0.05 or kept < 0.5 * applied * eff_c:
                     gc[k] -= d
                     todo.pop(0)
@@ -1763,6 +1780,18 @@ def _plan_battery(cfg, tz, now, slots, plans: list[SlotPlan], state: State, fc: 
                     f"laden à €{plans[k].price:.3f}: onder €{cfg.cheap_fill_price:.2f} en de zon vult de accu "
                     f"niet{f' (verwacht {surplus:.0f} kWh zon over)' if surplus > 0.5 else ''}, dus nu vol"
                 )
+            if fill_hold:
+                # Alleen bewaren wat er geladen is: vóór de eerste lading (en zonder lading) niet
+                filled = [k for k in cheap_fill if gc[k] > EPS]
+                start = min(filled) if filled and fill_kwh > EPS else n
+                for j in fill_hold:
+                    if j < start:
+                        hold[j] = False
+                    else:
+                        hold_why[j] = (f"bewaren: onder €{cfg.cheap_fill_price:.2f} geladen, accu pas gebruiken "
+                                       f"als de stroom het verlies terugverdient (vanaf €{top / eff_rt:.3f})")
+                cur = simulate()
+                cur_total = total(cur)
             if fill_kwh > EPS:
                 fill_note = (f"prijs onder €{cfg.cheap_fill_price:.2f} en weinig zon verwacht"
                              + (f" ({surplus:.0f} kWh over)" if surplus > 0.5 else "")
