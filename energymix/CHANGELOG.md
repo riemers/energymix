@@ -2,10 +2,10 @@
 
 ## 0.2.78
 - Goedkoop vol laden (onder "Onder deze prijs meteen vol laden"): stond de accu (bijna) leeg, dan laadde
-  hij soms niets, ook al was de prijs onder de grens. Hij telde alleen wat er aan het eind van de planning
-  nog in de accu zat; wat het huis er later mee doet in duurdere uren telde niet mee. Nu wel: onder de
-  grens laadt hij de accu vol en gebruikt hij die zodra de stroom duurder is, ook als dat maar een paar
-  cent scheelt.
+  hij nooit, ook niet als de stroom later veel duurder werd. Hij telde alleen wat er aan het eind van de
+  planning nog in de accu zat. Nu telt ook wat het huis er later mee doet, maar alleen in uren waar dat
+  het rendementsverlies terugverdient (later duurder dan laadprijs ÷ rendement). Is het verschil te klein,
+  dan laadt hij niet; zo laadt deze regel ook nooit meer met verlies bij een vollere accu.
 ## 0.2.77
 - Bodem: stond de accu nog onder de bodem (bv. 1% bij een bodem van 10%), dan zette de add-on het
   ESS-minimum meteen op 10% en laadde de Victron direct bij, ook als de stroom duur was. Nu zet hij het

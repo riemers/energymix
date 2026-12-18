@@ -1754,7 +1754,7 @@ def _plan_battery(cfg, tz, now, slots, plans: list[SlotPlan], state: State, fc: 
                 # Of het dekt later het huis in uren die duurder zijn dan dit laden: ook nuttig (de accu
                 # staat dan vol tot het duurder wordt). Minder bijladen elders telt niet: dat is verschuiven.
                 own = sum(cur.imp[j] - sim.imp[j] for j in range(n)
-                          if j != k and gc[j] <= EPS and plans[j].price > plans[k].price)
+                          if j != k and gc[j] <= EPS and plans[j].price * eff_c * eff_d > plans[k].price)
                 kept = sim.terminal_e - cur.terminal_e + max(0.0, sold) / eff_d + max(0.0, own) / eff_d
                 if applied < 0.05 or kept < 0.5 * applied * eff_c:
                     gc[k] -= d
