@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.79
+- De exacte berekening plant nu altijd: is zijn planning na narekenen goedkoper, dan wordt die gebruikt.
+  De instelling "Planning" (stap voor stap / exact) is weg. Je eigen regels (goedkoop vol laden, bijladen,
+  onderhoud) gaan nog steeds voor, en de stap-voor-stap planning blijft als basis en vangnet.
+- De kaart "Exacte berekening" (de vergelijking stap voor stap tegen exact) is weg.
+- "Wat bewaren oplevert" rekent nu beide kanten met de exacte berekening, zodat het bedrag klopt.
 ## 0.2.78
 - Goedkoop vol laden (onder "Onder deze prijs meteen vol laden"): stond de accu (bijna) leeg, dan laadde
   hij niets. Hij telde alleen wat er aan het eind van de planning nog in de accu zat, en een lege accu

@@ -9,7 +9,6 @@ import { COMPONENTS, LEVELS, dayTime, eur, relDay, slotColor, time, timeSec, val
 import { ICONS, Refresh } from "./icons";
 import Settings from "./Settings";
 import Stats from "./Stats";
-import Exact from "./Exact";
 import Hindsight from "./Hindsight";
 import Review from "./Review";
 import Sessions from "./Sessions";
@@ -271,7 +270,6 @@ function Overview({ status, live, onStatus }: { status: Status; live: Live; onSt
         </Card>
       )}
 
-      {plan && <Exact plan={plan} tz={tz} />}
 
       <Review tz={tz} />
 
