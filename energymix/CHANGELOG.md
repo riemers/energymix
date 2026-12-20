@@ -1,5 +1,8 @@
 # Changelog
 
+## Volgende versie
+- "Wat kon beter (achteraf)" zegt nu bovenaan wat hij doet: een terugblik per voorbije dag met de échte prijzen,
+  zon en verbruik, geen planning. Onder "▸ hoe lees ik dit?" staat het verschil met de planning en hoe je de balken leest.
 ## 0.2.79
 - De exacte berekening plant nu altijd: is zijn planning na narekenen goedkoper, dan wordt die gebruikt.
   De instelling "Planning" (stap voor stap / exact) is weg. Je eigen regels (goedkoop vol laden, bijladen,
