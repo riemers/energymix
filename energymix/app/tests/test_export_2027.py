@@ -56,9 +56,10 @@ def _plan(day: datetime, peak: float):
 
 def test_no_charging_to_export_without_salderen():
     # Piek €0,85: met salderen levert dat €0,85 op tegen €0,40/0,85 = €0,47 ingekocht (+€0,38/kWh).
-    # Zonder salderen €0,85 - €0,136 = €0,71: +€0,24 min, en dan blijft er na de drempel weinig over
-    before = _plan(datetime(2026, 12, 1, tzinfo=TZ), 0.85)
-    after = _plan(datetime(2027, 1, 12, tzinfo=TZ), 0.85)
+    # Zonder salderen €0,85 - €0,136 = €0,71: +€0,24, nog net boven de drempel van €0,15.
+    # Bij een piek van €0,70 levert het met salderen genoeg op, zonder (€0,56 - €0,47) niet meer.
+    before = _plan(datetime(2026, 12, 1, tzinfo=TZ), 0.70)
+    after = _plan(datetime(2027, 1, 12, tzinfo=TZ), 0.70)
     assert before.summary["export_kwh"] > 10
     assert after.summary["export_kwh"] == 0
     assert after.summary["grid_charge_kwh"] == 0

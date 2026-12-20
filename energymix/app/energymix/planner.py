@@ -370,7 +370,7 @@ def make_plan(
         alt_plans = copy.deepcopy(plans)
         past = past_price_median(history or [], now)
         alt = _plan_battery(cfg, tz, now, slots, alt_plans, state, fc, season, car, allow_hold=not cfg.hold_enabled,
-                            past_median=past)
+                            past_median=past, exact=True)
         summary = _plan_battery(cfg, tz, now, slots, plans, state, fc, season, car, allow_hold=cfg.hold_enabled,
                                 past_median=past, exact=True)
         on, off = (summary, alt) if cfg.hold_enabled else (alt, summary)
@@ -1214,7 +1214,6 @@ def _exact_plan(cfg, plans, slots, state, eco, charge_cap, charge_w, export_cap,
         "exact_eur": round(exact_total, 2),
         "gain_eur": round(gain, 2),
         "adopted": False,
-        "mode": cfg.planner_mode,
         "plan_blocks": _blocks(plans, k_plan, kwh_plan),
         "exact_blocks": _blocks(plans, k_exact, kwh_exact),
         "exact_soc": [round(e / cfg.battery_capacity_kwh * 100, 1) for e in sim.soc_e],
@@ -1989,8 +1988,8 @@ def _plan_battery(cfg, tz, now, slots, plans: list[SlotPlan], state: State, fc: 
     forced_kwh = sum(f["kwh"] for f in forced)
 
     # Exacte berekening: hetzelfde probleem in één rekenmodel (alle kwartieren tegelijk). De uitkomst
-    # wordt met dezelfde simulatie nagerekend als de stap-voor-stap planning, zodat de vergelijking
-    # eerlijk is. Bij planner_mode "exact" neemt hij die planning over als hij echt goedkoper is.
+    # wordt met dezelfde simulatie nagerekend als de stap-voor-stap planning; is hij echt goedkoper,
+    # dan neemt hij die planning over. De stap-voor-stap planning blijft de basis en het vangnet.
     exact_info = None
     if exact and cap and n:
         def sim_at(r_e: float) -> _Sim:
@@ -2010,7 +2009,7 @@ def _plan_battery(cfg, tz, now, slots, plans: list[SlotPlan], state: State, fc: 
             exact_info["kept_reason"] = "forced"
         elif adopt is not None and fill_kwh > EPS:
             exact_info["kept_reason"] = "cheap_fill"
-        elif adopt is not None and cfg.planner_mode == "exact":
+        elif adopt is not None:
             gc[:], hold[:], ex[:] = adopt
             reserve_e = adopt_reserve_e
             cur = simulate()
