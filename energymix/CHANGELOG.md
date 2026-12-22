@@ -1,6 +1,6 @@
 # Changelog
 
-## Nog niet uitgebracht
+## 0.2.80
 - Onderhoudslading wacht op een goede prijs. Na 14 dagen laadt hij de accu alleen vol als dat gemiddeld
   onder €0,25/kWh kan (`maintenance_max_price`). Lukt dat 7 dagen niet (`maintenance_grace_days`), dan
   alsnog in de goedkoopste bekende uren. Op 22 dec wilde hij de dag erna 53 kWh à €0,31 laden, terwijl
