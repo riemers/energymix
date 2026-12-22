@@ -27,6 +27,8 @@ EDITABLE = [
     ("battery_floor_pct", "Bodem: ESS-minimum van de Victron op (%, bv. 10; 0 = Victron-instelling laten)", "number", "Accu"),
     ("battery_margin_pct", "Marge boven het ESS-minimum (%, bv. 5)", "number", "Accu"),
     ("maintenance_days", "Onderhoud: helemaal vol laden als hij zoveel dagen niet vol was (bv. 14; 0 = uit)", "number", "Accu"),
+    ("maintenance_max_price", "Onderhoud: alleen vol laden als het gemiddeld onder deze prijs kan (€/kWh, bv. 0,25)", "number", "Accu"),
+    ("maintenance_grace_days", "Onderhoud: daarna nog zoveel dagen wachten op die prijs, dan toch (bv. 7)", "number", "Accu"),
     ("dvcc_max_charge_current", "DVCC max (A)", "number", "Accu"),
     ("dvcc_step_a", "DVCC stapgrootte (A)", "number", "Accu"),
     ("pv_power_entity", "Zonnepanelen vermogen", "entity", "Zon"),
