@@ -917,8 +917,12 @@ def maintenance_status(cfg, state: State, now: datetime) -> dict:
         age = (now - last).total_seconds() / 86400
         out["days_since"] = round(age, 1)
         if days and days > 0:
+            grace = max(0, cfg.maintenance_grace_days)
             out["due_at"] = (last + timedelta(days=days)).isoformat()
+            out["force_at"] = (last + timedelta(days=days + grace)).isoformat()
             out["due"] = age >= days
+            out["forced"] = age >= days + grace  # wacht niet meer op een goede prijs
+            out["max_price"] = cfg.maintenance_max_price
     else:
         out["days_since"] = None  # onbekend (nog geen metingen): niet zomaar volladen
         out["due"] = False
@@ -955,13 +959,20 @@ def force_goals(cfg, state: State, now: datetime, plans: list[SlotPlan], tz) -> 
         age = m.get("days_since")
         since = f"{age:.0f} dagen niet vol"
         known_h = (plans[-1].end - now).total_seconds() / 3600
-        overdue = age >= cfg.maintenance_days + 1
-        if known_h >= MAINT_WAIT_KNOWN_H or overdue:
-            if not any(g["kind"] == "boost" and g["goal_pct"] >= 100 for g in goals):
-                goals.append({"kind": "maintenance", "goal_pct": 100.0, "last": len(plans) - 1,
-                              "why": f"onderhoud: {since}, één keer helemaal vol zodat de cellen balanceren"})
-        else:
+        forced = m.get("forced", True)
+        # Eerst een goede prijs afwachten (die komt in de winter meestal binnen een week vanzelf langs).
+        # Pas na de extra dagen in de goedkoopste bekende uren; vóór 13:00 dan nog wel op morgen wachten.
+        max_price = None if forced else cfg.maintenance_max_price
+        if forced and known_h < MAINT_WAIT_KNOWN_H and age < cfg.maintenance_days + cfg.maintenance_grace_days + 1:
             note = f"onderhoud: {since}; wacht op de prijzen van morgen om het goedkoopste moment te kiezen"
+        elif not any(g["kind"] == "boost" and g["goal_pct"] >= 100 for g in goals):
+            fa = datetime.fromisoformat(m["force_at"]).astimezone(tz) if m.get("force_at") else None
+            months = "jan feb mrt apr mei jun jul aug sep okt nov dec".split()
+            until = f"{fa.day} {months[fa.month - 1]}" if fa else ""
+            goals.append({"kind": "maintenance", "goal_pct": 100.0, "last": len(plans) - 1, "max_price": max_price,
+                          "why": f"onderhoud: {since}, één keer helemaal vol zodat de cellen balanceren",
+                          "wait_note": (f"onderhoud: {since}; wacht op een moment onder €{max_price:.2f} "
+                                        f"(uiterlijk {until}, daarna in de goedkoopste uren)") if max_price else ""})
     return goals, note
 
 
@@ -1932,6 +1943,10 @@ def _plan_battery(cfg, tz, now, slots, plans: list[SlotPlan], state: State, fc: 
                 best = (avg, j)
             if asap:
                 break  # het eerste moment dat het kan
+        if goal.get("max_price") is not None and (best is None or best[0] > goal["max_price"]):
+            # Onderhoud kan wachten: nu niet goedkoop genoeg
+            maint_note = goal["wait_note"] + (f"; nu kost het gemiddeld €{best[0]:.3f}" if best else "")
+            continue
         if best is None:
             # Niet haalbaar binnen het venster: dan zoveel mogelijk in de goedkoopste uren ervoor
             best, wide = (0.0, last), True
@@ -2241,7 +2256,7 @@ def _plan_battery(cfg, tz, now, slots, plans: list[SlotPlan], state: State, fc: 
             "cheap_fill_kwh": round(fill_kwh, 1),
             "cheap_fill_why": fill_note,
             "forced": forced,
-            "maintenance_note": maint_note,
+            "maintenance_note": _nl(maint_note),
             "passthrough": passthrough,
             "exact": exact_info,
             "end_value_eur_kwh": round(terminal_value, 4),

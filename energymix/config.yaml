@@ -1,5 +1,5 @@
 name: Energymix
-version: "0.2.79"
+version: "0.2.80"
 slug: energymix
 description: Energieplanner op basis van Tibber-prijzen voor Victron, zonnepanelen en Zappi
 url: https://github.com/riemers/energymix
@@ -129,6 +129,8 @@ schema:
   battery_margin_pct: float(0,50)?
   battery_floor_pct: float(0,50)?
   maintenance_days: int(0,90)?
+  maintenance_max_price: float?
+  maintenance_grace_days: int(0,60)?
   battery_capacity_mode: list(measured|fixed)?
   season_mode: list(auto|day|night)?
   car_min_range_km: int?

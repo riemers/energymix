@@ -148,8 +148,10 @@ export default function BatteryCare({ status, onStatus }: { status: Status; onSt
             </>
           )}
           <p className="text-[11px] leading-snug text-slate-500">
-            LiFePO4-cellen balanceren alleen bovenin. Was hij zo lang niet vol, dan laadt hij één keer tot 100% in de
-            goedkoopste uren en houdt hem daarna een uur vol.
+            LiFePO4-cellen balanceren alleen bovenin. Was hij zo lang niet vol, dan laadt hij één keer tot 100%
+            {maint?.max_price != null ? <> zodra dat gemiddeld onder {eur(maint.max_price, 2)} kan; lukt dat niet
+            {maint.force_at ? <> vóór {shortDate(maint.force_at, tz)}</> : null}, dan in de goedkoopste uren</> : " in de goedkoopste uren"}.
+            Daarna houdt hij hem een uur vol.
           </p>
         </div>
       )}

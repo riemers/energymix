@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.80
+- Onderhoudslading wacht op een goede prijs. Na 14 dagen laadt hij de accu alleen vol als dat gemiddeld
+  onder €0,25/kWh kan (`maintenance_max_price`). Lukt dat 7 dagen niet (`maintenance_grace_days`), dan
+  alsnog in de goedkoopste bekende uren. Op 22 dec wilde hij de dag erna 53 kWh à €0,31 laden, terwijl
+  er in de winter meestal binnen een week een goedkope nacht langskomt. De kaart zegt waar hij op wacht.
 ## 0.2.79
 - De exacte berekening plant nu altijd: is zijn planning na narekenen goedkoper, dan wordt die gebruikt.
   De instelling "Planning" (stap voor stap / exact) is weg. Je eigen regels (goedkoop vol laden, bijladen,

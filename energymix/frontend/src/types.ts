@@ -180,6 +180,9 @@ export interface Maintenance {
   days_since: number | null;
   due_at?: string;
   due?: boolean;
+  force_at?: string;
+  forced?: boolean;
+  max_price?: number;
 }
 
 export interface BatteryBoost {

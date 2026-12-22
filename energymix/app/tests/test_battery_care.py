@@ -105,13 +105,40 @@ def test_no_maintenance_when_recently_full():
     assert plan.summary["maintenance"]["days_since"] == 3.0
 
 
-def test_maintenance_waits_for_tomorrows_prices_unless_overdue():
+def test_maintenance_waits_for_tomorrows_prices_when_forced_unless_overdue():
     prices = hourly(at(0), AUTUMN)  # 09:00, alleen vandaag bekend
     now = at(9)
-    plan = make_plan(_cfg(maintenance_days=14), prices, State(soc=20, min_soc=5, last_full=_ago(14.3, now)), now)
+    c = _cfg(maintenance_days=14, maintenance_grace_days=7, maintenance_max_price=0.10)
+    plan = make_plan(c, prices, State(soc=20, min_soc=5, last_full=_ago(21.3, now)), now)
     assert not plan.summary["forced"] and "wacht op de prijzen van morgen" in plan.summary["maintenance_note"]
-    late = make_plan(_cfg(maintenance_days=14), prices, State(soc=20, min_soc=5, last_full=_ago(15.5, now)), now)
+    late = make_plan(c, prices, State(soc=20, min_soc=5, last_full=_ago(22.5, now)), now)
     assert late.summary["forced"] and max(s.soc for s in late.slots) >= 99.5
+
+
+# 22 en 23 dec 2026 (Erik): de hele dag €0,30–0,40, alleen morgen 23:00 €0,20. Na 14 dagen laadde hij
+# morgenmiddag 53 kWh à €0,31 vol; beter een week wachten op een echt goedkoop moment.
+DEC22 = [0.3097, 0.3093, 0.3093, 0.3099, 0.3121, 0.3188, 0.3358, 0.3536, 0.366, 0.3691, 0.3569, 0.35, 0.3494,
+         0.3574, 0.3671, 0.3771, 0.3878, 0.3949, 0.398, 0.3941, 0.3795, 0.3604, 0.3516, 0.3324,
+         0.3571, 0.3443, 0.3363, 0.3211, 0.3152, 0.317, 0.3378, 0.3489, 0.3555, 0.3557, 0.3459, 0.3309, 0.3195,
+         0.3066, 0.305, 0.3066, 0.3156, 0.3229, 0.3238, 0.3134, 0.2865, 0.2612, 0.2394, 0.1961]
+
+
+def test_maintenance_waits_for_a_good_price_within_the_grace_days():
+    prices = hourly(at(0), DEC22)
+    now = at(18, 41)
+    c = _cfg(maintenance_days=14, maintenance_grace_days=7, maintenance_max_price=0.25)
+    plan = make_plan(c, prices, State(soc=10, min_soc=10, last_full=_ago(14.2, now)), now)
+    assert not plan.summary["forced"]
+    assert "wacht op een moment onder €0,25" in plan.summary["maintenance_note"]
+    assert max(s.soc for s in plan.slots) < 90
+    assert plan.summary["maintenance"]["due"] and not plan.summary["maintenance"]["forced"]
+    # Komt er een echt goedkope nacht langs, dan pakt hij die
+    cheap = hourly(at(0), DEC22[:24] + [0.18] * 6 + DEC22[30:])
+    plan = make_plan(c, cheap, State(soc=10, min_soc=10, last_full=_ago(14.2, now)), now)
+    assert plan.summary["forced"] and max(s.soc for s in plan.slots) >= 99.5
+    # Na de extra week: dan toch, in de goedkoopste bekende uren
+    plan = make_plan(c, prices, State(soc=10, min_soc=10, last_full=_ago(21.2, now)), now)
+    assert plan.summary["forced"] and plan.summary["maintenance"]["forced"]
 
 
 def test_store_finds_last_full(tmp_path):

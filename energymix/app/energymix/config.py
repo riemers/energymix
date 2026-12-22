@@ -136,6 +136,10 @@ class Config:
     # Onderhoud: is de accu zoveel dagen niet vol (100%) geweest, dan één keer vol laden in de
     # goedkoopste uren. Cellen balanceren alleen bovenin. 0 = uit.
     maintenance_days: int = 14
+    # Na die dagen eerst alleen vol laden als het gemiddeld onder deze prijs kan; pas als het daarna nog
+    # maintenance_grace_days langer duurt, in de goedkoopste bekende uren, wat het ook kost.
+    maintenance_max_price: float = 0.25
+    maintenance_grace_days: int = 7
     house_load_default_w: float = 600
 
     # Prijzen en strategie
