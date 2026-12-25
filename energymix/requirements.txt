@@ -1,4 +1,4 @@
-aiohttp==3.14.3
+aiohttp==3.14.5
 aiomqtt==2.5.1
 tzdata
 highspy==1.16.1
