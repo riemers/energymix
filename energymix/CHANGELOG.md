@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.81
+- Auto laden op "Goedkoopst": vóór ±13:00 kent hij alleen de prijzen van vandaag. Hij koos dan het
+  goedkoopste blok van de rest van de dag, ook als dat duur was. Op 25 dec laadde hij zo om 12:15 de
+  iTesla à €0,31, terwijl de nacht ervoor €0,26 was. Nu wacht hij overdag en 's avonds op de prijzen
+  van morgen en plant dan opnieuw. Alleen onder `car_opportunistic_price` (€0,15) laadt hij overdag
+  meteen; de nacht mag altijd, en "Vannacht", "Nacht" en "Nu" werken zoals eerst. De reden bij de Zappi
+  zegt dat hij wacht.
 ## 0.2.80
 - Onderhoudslading wacht op een goede prijs. Na 14 dagen laadt hij de accu alleen vol als dat gemiddeld
   onder €0,25/kWh kan (`maintenance_max_price`). Lukt dat 7 dagen niet (`maintenance_grace_days`), dan

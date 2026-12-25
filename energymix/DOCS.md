@@ -73,7 +73,10 @@ afgelopen week), `piek_uur`, `accu_soc`, `auto` (eerstvolgende laadblok van de a
 aan de kabel en locatie van de Tesla. Wat er mist tot de max-actieradius (`cars[].max_range_km`),
 gedeeld door de laadsnelheid (`charge_speed_km_per_hour`, standaard 65 km per uur), is de laadtijd.
 Die wordt ingepland als één aaneengesloten blok op het goedkoopste moment binnen de bekende prijzen
-(vandaag en, na ±13:00, morgen). Laadt de auto al, dan laadt hij door tenzij een later blok meer dan
+(vandaag en, na ±13:00, morgen). Zijn de prijzen van morgen er nog niet (vóór ±13:00), dan laadt hij
+overdag en 's avonds niet maar wacht hij op die prijzen: anders kiest hij alleen "het goedkoopste van
+vandaag", terwijl de komende nacht meestal goedkoper is. Alleen onder `car_opportunistic_price`
+(standaard €0,15) laadt hij dan toch al overdag; de nacht (22-07) mag altijd. Laadt de auto al, dan laadt hij door tenzij een later blok meer dan
 1 ct/kWh goedkoper is; zo pendelt de Zappi niet tussen Fast en Eco+.
 Staat `vannacht` aan, dan moet de auto vol zijn vóór "Vannacht: auto vol om"
 (`input_datetime.energymix_auto_klaar_om`).

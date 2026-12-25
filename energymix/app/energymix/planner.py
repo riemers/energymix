@@ -739,6 +739,21 @@ def _plan_car(cfg, tz, now, slots, plans, state: State, notes, season: dict | No
         # Nooit doorschuiven naar een latere, goedkopere nacht.
         night_end = _upcoming_night_end(now, tz)
         cands = [sp for sp in cands if sp.start < night_end]
+    # "Goedkoopst" zonder deadline, en de prijzen van morgen zijn er nog niet (vóór ~13:00):
+    # dan kent hij alleen de rest van vandaag. Overdag of 's avonds laden is dan alleen "het
+    # goedkoopste van vandaag", terwijl de nacht die nog komt meestal goedkoper is. Dus wachten
+    # op de nieuwe prijzen, behalve als de stroom nu al echt goedkoop is. De nacht mag wel.
+    wait_until = None
+    if cfg.car_window not in ("night", "day") and deadline is None and left > 0.5:
+        today = now.astimezone(tz).date()
+        if slots and (slots[-1].end - timedelta(minutes=1)).astimezone(tz).date() <= today:
+            wait_until = next_price_update(tz, now, slots)
+        if wait_until is not None:
+            before = len(cands)
+            cands = [sp for sp in cands
+                     if _part_of_day(sp, tz) == "night" or sp.price <= cfg.car_opportunistic_price]
+            if len(cands) == before:
+                wait_until = None
     chosen: dict[datetime, float] = {}  # slot -> minuten laden
     if left > 0.5:
         # Eén aaneengesloten blok (zoals Node-RED): geen losse kwartieren, geen gependel
@@ -761,6 +776,13 @@ def _plan_car(cfg, tz, now, slots, plans, state: State, notes, season: dict | No
                     continue
                 chosen[sp.start] = mins
                 left -= mins
+    waiting = left > 0.5 and wait_until is not None
+    if waiting:
+        notes.append(
+            f"Auto: wacht op de prijzen van morgen (rond {_fmt(wait_until, tz, now)}) voor {left:.0f} min laden; "
+            f"overdag alleen onder €{cfg.car_opportunistic_price:.2f}"
+        )
+        left = 0.0
     if left > 0.5:
         where = (f"vóór {_fmt(deadline, tz, now)}" if deadline
                  else f"deze nacht (tot {_fmt(night_end, tz, now)})" if night_end else "binnen de bekende prijzen")
@@ -792,7 +814,10 @@ def _plan_car(cfg, tz, now, slots, plans, state: State, notes, season: dict | No
     for sp in plans:
         if sp.zappi_mode is None:
             sp.zappi_mode = "Eco+"
-            sp.reasons["zappi"] = "Eco+: alleen zonne-overschot" + ("" if cp.need_km > 0.5 else " (auto vol)")
+            sp.reasons["zappi"] = "Eco+: alleen zonne-overschot" + (
+                " (auto vol)" if cp.need_km <= 0.5
+                else f" (wacht op de prijzen van morgen, rond {_fmt(wait_until, tz, now)})" if waiting
+                else "")
     return cp
 
 
