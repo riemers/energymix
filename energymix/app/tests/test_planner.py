@@ -204,7 +204,7 @@ def test_morning_eco_first_then_cheap_hours():
 
 
 def test_no_morning_eco_when_battery_low_or_little_sun():
-    prices = hourly(at(0), [0.30] * 14 + [0.14] + [0.30] * 9)
+    prices = hourly(at(0), [0.30] * 14 + [0.14] + [0.30] * 9 + [0.30] * 24)  # morgen al bekend
     for soc, sun in ((50, 40), (75, 20)):
         st = State(soc=soc, solar_today_kwh=sun, sunchance=70, zappi_plug="EV Connected",
                    carcharger_mode="auto", cars=car("300"))
@@ -980,3 +980,39 @@ def test_cheap_fill_holds_the_charge_until_power_is_dear_enough():
     assert "verlies terugverdient" in h[8].reasons["ess"]
     # Vanaf 15:00 (€0,33) gebruikt het huis de accu
     assert h[20].soc < h[14].soc - 5
+
+
+# ------------------------------------------------------------------ auto: wachten op de prijzen van morgen
+
+
+def test_cheapest_waits_for_tomorrows_prices_before_13():
+    # Zoals 25 dec: alleen vandaag bekend, de rest van de dag €0,30-0,33. Om 10:55 niet overdag laden,
+    # maar wachten tot de prijzen van morgen er zijn (de nacht is meestal goedkoper).
+    p = [0.26] * 28 + [0.29] * 20 + [0.308] * 9 + [0.33] * 39
+    prices = quarters(at(0, day=20), p)
+    st = State(zappi_plug="EV Connected", carcharger_mode="auto", cars=car("250"))  # 150 km
+    plan = make_plan(cfg(), prices, st, datetime(2026, 10, 20, 10, 55, tzinfo=TZ))
+    day = [s for s in plan.slots if s.zappi_mode == "Fast" and 7 <= s.start.astimezone(TZ).hour < 22]
+    assert day == []
+    assert plan.now.zappi_mode == "Eco+"
+    assert "wacht op de prijzen van morgen" in plan.now.reasons["zappi"]
+    assert any("wacht op de prijzen van morgen" in n for n in plan.notes)
+
+
+def test_cheapest_charges_tonight_once_tomorrow_is_known():
+    p = [0.30] * 96 + [0.30] * 8 + [0.24] * 12 + [0.30] * 76  # morgen 02-05u goedkoop
+    prices = quarters(at(0, day=20), p)
+    st = State(zappi_plug="EV Connected", carcharger_mode="auto", cars=car("250"))
+    plan = make_plan(cfg(), prices, st, datetime(2026, 10, 20, 13, 40, tzinfo=TZ))
+    fast = [s for s in plan.slots if s.zappi_mode == "Fast"]
+    assert fast and all(s.start.astimezone(TZ).day == 21 and 2 <= s.start.astimezone(TZ).hour < 5 for s in fast)
+
+
+def test_cheapest_still_charges_daytime_when_really_cheap():
+    # Vóór 13:00 en overdag toch laden als het onder car_opportunistic_price (€0,15) zit
+    p = [0.30] * 44 + [0.12] * 12 + [0.30] * 40  # 11-14u €0,12
+    prices = quarters(at(0, day=20), p)
+    st = State(zappi_plug="EV Connected", carcharger_mode="auto", cars=car("270"))  # 130 km = 2u
+    plan = make_plan(cfg(), prices, st, datetime(2026, 10, 20, 10, 0, tzinfo=TZ))
+    fast = [s for s in plan.slots if s.zappi_mode == "Fast"]
+    assert fast and all(s.price == 0.12 for s in fast)
