@@ -85,6 +85,21 @@ export default function Hindsight({ tz }: { tz: string }) {
 
   return (
     <Card title="Wat kon beter (achteraf)" right={right}>
+      <div className="mb-3 text-[12px] leading-snug text-slate-400">
+        Een terugblik, geen planning: per voorbije dag rekent hij uit wat de accu had kunnen opleveren als de prijzen, de
+        zon en je verbruik van tevoren precies bekend waren. Het stuurt niets.
+        <details className="mt-1 text-[11px] text-slate-500">
+          <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden">▸ hoe lees ik dit?</summary>
+          <div className="mt-1 space-y-1">
+            <p>De planning kijkt vooruit met een verwachting van zon en verbruik. Die zit er altijd wat naast. Deze kaart
+              gebruikt dezelfde rekenmethode, maar achteraf met wat er echt gebeurde. Het verschil is dus wat een perfecte
+              voorspelling extra had opgeleverd: een bovengrens, niet iets wat de planner fout deed.</p>
+            <p>Groene balk: wat de accu echt opleverde. Omlijnd: wat achteraf mogelijk was. ☀ echt / verwacht (kWh).
+              Klik een dag om te zien wanneer het verschil zat. Handig om na een paar maanden te zien op welke dagen
+              (vooral zonnige) er het meest te halen valt.</p>
+          </div>
+        </details>
+      </div>
       <div className="mb-3 grid grid-cols-2 gap-2 md:grid-cols-4">
         <Tile label="Accu leverde op" value={eur(actual, 2)} sub={`${days.length} dagen gemeten`} tone="green" />
         <Tile label="Achteraf mogelijk" value={eur(best, 2)} sub="met alles van tevoren bekend" />
@@ -117,11 +132,6 @@ export default function Hindsight({ tz }: { tz: string }) {
           </div>
         ))}
       </div>
-      <p className="mt-2 text-[11px] leading-snug text-slate-500">
-        Per dag rekent het model achteraf met de échte prijzen, zon en verbruik de beste planning uit. Groene balk: wat de
-        accu echt opleverde. Omlijnd: wat er achteraf mogelijk was. ☀ echt / verwacht (kWh). Dit is een bovengrens: de planner
-        weet de zon en het verbruik niet precies van tevoren. Klik een dag voor wanneer het verschil zat.
-      </p>
     </Card>
   );
 }
