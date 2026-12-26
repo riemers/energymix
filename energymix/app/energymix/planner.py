@@ -1995,6 +1995,17 @@ def _plan_battery(cfg, tz, now, slots, plans: list[SlotPlan], state: State, fc: 
             # Onderhoud kan wachten: nu niet goedkoop genoeg
             maint_note = goal["wait_note"] + (f"; nu kost het gemiddeld €{best[0]:.3f}" if best else "")
             continue
+        if goal.get("max_price") is not None and best is not None:
+            # Eindigen de bekende prijzen op hun laagste punt (zakkend naar de nacht), dan loopt
+            # dat waarschijnlijk door na de bekende prijzen: onderhoud kan dan nog even wachten tot die
+            # prijzen er zijn, in plaats van nu duurder vol te laden. Na de extra dagen wacht hij niet meer.
+            tail_price = plans[last].price
+            low = min(sp.price for sp in plans[: last + 1])
+            if tail_price <= low + 0.005 and best[0] >= tail_price + CHEAP_FILL_WAIT_EUR:
+                maint_note = (f"{goal['wait_note']}; nu gemiddeld €{best[0]:.3f}, maar om "
+                              f"{_fmt(plans[last].start, tz, now)} is het €{tail_price:.3f} en dat loopt "
+                              f"waarschijnlijk door: wacht op de volgende prijzen")
+                continue
         if best is None:
             # Niet haalbaar binnen het venster: dan zoveel mogelijk in de goedkoopste uren ervoor
             best, wide = (0.0, last), True

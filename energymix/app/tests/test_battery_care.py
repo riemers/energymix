@@ -221,3 +221,20 @@ def test_engine_boost_is_kept_and_cleared_when_reached(tmp_path):
     assert e.set_battery_boost(None, now + timedelta(hours=10))["goal_soc"] == 100
     e.set_battery_boost(0, None)
     assert e.battery_boost is None
+
+
+def test_maintenance_waits_when_known_prices_end_clearly_cheaper():
+    # Zoals 26 dec: de hele dag €0,23-0,25 (onder de onderhoudsprijs), 's avonds zakt het naar €0,156 en
+    # daar eindigen de bekende prijzen. Niet vannacht/overdag à €0,23 vol laden: de goedkope nacht loopt
+    # waarschijnlijk door, dus wachten op de volgende prijzen.
+    day = datetime(2026, 12, 26, tzinfo=TZ)
+    prices = hourly(day, [0.26, 0.25] + [0.234] * 6 + [0.25] * 12 + [0.22, 0.19, 0.17, 0.156])
+    now = day + timedelta(hours=1, minutes=30)
+    c = _cfg(maintenance_days=14, maintenance_grace_days=7, maintenance_max_price=0.25)
+    plan = make_plan(c, prices, State(soc=10, min_soc=10, last_full=_ago(18, now)), now)
+    assert not plan.summary["forced"]
+    assert "loopt waarschijnlijk door" in plan.summary["maintenance_note"]
+    assert sum(s.grid_charge_kwh for s in plan.slots if s.start.astimezone(TZ).hour < 20) < 0.5
+    # Na de extra dagen wacht hij niet meer
+    late = make_plan(c, prices, State(soc=10, min_soc=10, last_full=_ago(21.2, now)), now)
+    assert late.summary["forced"]
