@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.84
+- Onderhoudslading (na 14 dagen een keer vol) wacht nu ook als de bekende prijzen eindigen op hun laagste
+  punt en dat minstens 2 ct/kWh onder wat het volladen nu gemiddeld kost. De goedkope nacht loopt dan
+  waarschijnlijk door na de bekende prijzen; om ±13:00 kijkt hij opnieuw. Op 26 dec wilde hij vanaf 04:45
+  de lege accu à €0,23 vol laden, terwijl het zaterdagavond €0,16 was. Na de extra dagen
+  (`maintenance_grace_days`) wacht hij niet meer.
 ## 0.2.83
 - "Wat kon beter (achteraf)" zegt nu bovenaan wat hij doet: een terugblik per voorbije dag met de échte prijzen,
   zon en verbruik, geen planning. Onder "▸ hoe lees ik dit?" staat het verschil met de planning en hoe je de balken leest.
