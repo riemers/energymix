@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.82
+- Goedkoop vol laden (onder "Onder deze prijs meteen vol laden") wacht nu als er binnen de bekende prijzen
+  duidelijk goedkopere stroom komt (minstens 2 ct/kWh goedkoper) en de accu daar vol kan, of als de bekende
+  prijzen eindigen in zo'n goedkoop stuk (dan loopt dat waarschijnlijk door in de nacht erna). Op 26 dec
+  wilde hij vannacht de lege accu à €0,23 tot 100% laden en die de hele dag vasthouden, terwijl het
+  zaterdagavond €0,16 was. Nu laadt hij die nacht niet en pas in de goedkope avond; de reden staat bij de
+  accu ("niet vol geladen à … : om 23:00 is het …"). Loont laden gewoon (dure uren erna), dan doet de
+  gewone planning dat nog steeds.
 ## 0.2.81
 - Auto laden op "Goedkoopst": vóór ±13:00 kent hij alleen de prijzen van vandaag. Hij koos dan het
   goedkoopste blok van de rest van de dag, ook als dat duur was. Op 25 dec laadde hij zo om 12:15 de
