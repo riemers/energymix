@@ -510,6 +510,7 @@ PASSTHROUGH_MIN_EUR = 0.02  # bewaren (huis van het net, accu sparen) loont al v
 CHARGE_STEP_KWH = 1.0
 WEAK_SUN_MONTHS = (10, 11, 12, 1, 2)
 PRICE_PUBLISH_HOUR = 13  # rond deze tijd komen de prijzen van morgen
+CHEAP_FILL_WAIT_EUR = 0.02  # goedkoop vol laden: wachten als er later minstens zoveel goedkoper geladen kan worden
 WEEK_VALUE_MIN_HOURS = 18  # "zoals de afgelopen week" pas als de prijzen van morgen bekend zijn  # laden van het net per portie afwegen  # liever een bewaar-blok verlengen dan een los blok erbij
 
 
@@ -1757,6 +1758,7 @@ def _plan_battery(cfg, tz, now, slots, plans: list[SlotPlan], state: State, fc: 
     # goedkoopste moment het (morgen, als dat goedkoper is en genoeg uren heeft).
     fill_kwh = 0.0
     fill_note = ""
+    fill_wait_note = ""
     cheap_fill = sorted((k for k in range(n) if 0 <= plans[k].price < cfg.cheap_fill_price and eco[k] <= EPS),
                         key=lambda k: (plans[k].price, k))
     if cfg.grid_charge_enabled and cfg.cheap_fill_price > 0 and cheap_fill and cap:
@@ -1764,6 +1766,25 @@ def _plan_battery(cfg, tz, now, slots, plans: list[SlotPlan], state: State, fc: 
         if surplus is not None:
             # Zo goedkoop: helemaal vol (100%), niet alleen tot het gewone laaddoel
             goal_e = cap - surplus * eff_c
+            # Komt er binnen de bekende prijzen duidelijk goedkopere stroom, en past wat nog in de accu
+            # moet daar in? Dan nu niet: de lading zou toch maar bewaard worden tot dat goedkopere moment.
+            # Eindigen de bekende prijzen in zo'n goedkoop stuk (zakkende prijzen naar de nacht), dan gaat
+            # dat goedkope stuk waarschijnlijk door na de bekende prijzen: dan ook wachten.
+            room = goal_e - cur.terminal_e
+            waited: list[int] = []
+            for k in list(cheap_fill):
+                later = [j for j in range(k + 1, n) if plans[j].price <= plans[k].price - CHEAP_FILL_WAIT_EUR
+                         and eco[j] <= EPS]
+                if not later:
+                    continue
+                fits = sum(step_charge[j] for j in later) * eff_c >= room
+                if (n - 1) in later or fits:
+                    waited.append(k)
+            if waited:
+                cheap_fill = [k for k in cheap_fill if k not in waited]
+                best = min(range(min(waited) + 1, n), key=lambda j: plans[j].price)
+                fill_wait_note = (f"niet vol geladen à €{plans[min(waited)].price:.3f}: om "
+                                  f"{_fmt(plans[best].start, tz, now)} is het €{plans[best].price:.3f}, dan laden")
             for k in cheap_fill:
                 max_e[k] = cap
             # Per portie, en alleen houden wat echt in de accu blijft: een portie die later
@@ -1772,7 +1793,7 @@ def _plan_battery(cfg, tz, now, slots, plans: list[SlotPlan], state: State, fc: 
             # het rendementsverlies terug te verdienen: in goedkopere uren het huis direct van het net.
             # Ook als dat pas na de bekende prijzen is: dan blijft het gewoon in de accu.
             fill_hold: list[int] = []
-            if allow_hold:
+            if allow_hold and cheap_fill:
                 top = max(plans[k].price for k in cheap_fill)
                 first = min(cheap_fill)
                 fill_hold = [j for j in range(first, n) if not hold[j] and gc[j] <= EPS and eco[j] <= EPS
@@ -1831,6 +1852,8 @@ def _plan_battery(cfg, tz, now, slots, plans: list[SlotPlan], state: State, fc: 
                 fill_note = (f"prijs onder €{cfg.cheap_fill_price:.2f} en weinig zon verwacht"
                              + (f" ({surplus:.0f} kWh over)" if surplus > 0.5 else "")
                              + f": {fill_kwh:.0f} kWh extra geladen, naar {cur.soc_e and max(cur.soc_e) / cap * 100:.0f}%")
+            if fill_wait_note:
+                fill_note = f"{fill_note}; {fill_wait_note}" if fill_note else fill_wait_note
 
     # Niet van het net geladen? Zeg dan wat het beste laadmoment zou opleveren tegenover de
     # drempel, anders lijkt het in de herfst (kleine verschillen dag/nacht) alsof hij niets doet.

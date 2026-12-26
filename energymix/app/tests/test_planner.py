@@ -982,6 +982,23 @@ def test_cheap_fill_holds_the_charge_until_power_is_dear_enough():
     assert h[20].soc < h[14].soc - 5
 
 
+def test_cheap_fill_waits_when_tonight_is_clearly_cheaper():
+    # Zoals 26 dec: accu leeg, de hele dag €0,23-0,25 (onder de grens van €0,25), 's avonds zakt het
+    # naar €0,155 en de bekende prijzen eindigen daar. Niet vannacht à €0,23 vol laden en dat de hele
+    # dag bewaren: wachten op de goedkope avond (en de nacht erna, die waarschijnlijk ook goedkoop is).
+    dec = datetime(2026, 12, 26, tzinfo=TZ)
+    c = cfg(house_load_default_w=1200, cheap_fill_price=0.25, battery_floor_pct=10, hold_enabled=True)
+    prices = hourly(dec, [0.26, 0.25] + [0.234] * 6 + [0.25] * 12 + [0.22, 0.19, 0.17, 0.156])
+    plan = make_plan(c, prices, State(soc=10, solar_tomorrow_kwh=1), dec + timedelta(hours=1, minutes=30))
+    h = {s.start.astimezone(TZ).hour: s for s in plan.slots}
+    assert sum(h[k].grid_charge_kwh for k in range(2, 20)) < 0.5
+    assert "om 23:00 is het" in plan.summary["cheap_fill_why"]
+    # Daarna weer duur: dan past het niet allemaal in dat ene goedkope uur, dan wel nu vol laden
+    pricey = hourly(dec, [0.26, 0.25] + [0.234] * 6 + [0.25] * 12 + [0.22, 0.156, 0.30, 0.30])
+    plan = make_plan(c, pricey, State(soc=10, solar_tomorrow_kwh=1), dec + timedelta(hours=1, minutes=30))
+    assert plan.summary["cheap_fill_kwh"] > 10
+
+
 # ------------------------------------------------------------------ auto: wachten op de prijzen van morgen
 
 
