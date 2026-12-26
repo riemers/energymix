@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.2.83
+- "Wat kon beter (achteraf)" zegt nu bovenaan wat hij doet: een terugblik per voorbije dag met de échte prijzen,
+  zon en verbruik, geen planning. Onder "▸ hoe lees ik dit?" staat het verschil met de planning en hoe je de balken leest.
 ## 0.2.82
 - Goedkoop vol laden (onder "Onder deze prijs meteen vol laden") wacht nu als er binnen de bekende prijzen
   duidelijk goedkopere stroom komt (minstens 2 ct/kWh goedkoper) en de accu daar vol kan, of als de bekende
