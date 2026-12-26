@@ -213,8 +213,9 @@ function Overview({ status, live, onStatus }: { status: Status; live: Live; onSt
   const reg = live.regulator;
   return (
     <div className="space-y-4">
-      <div className="grid gap-4 lg:grid-cols-12">
-        <Card className="flex flex-col lg:col-span-7" title="Nu" right={<span className="text-[11px] text-slate-500">live · {timeSec(live.state_at ?? live.ts, tz)}</span>}>
+      {/* De Nu-kaart is zo hoog als zijn inhoud en blijft in beeld terwijl je rechts naar beneden scrollt */}
+      <div className="grid gap-4 lg:grid-cols-12 lg:items-start">
+        <Card className="flex flex-col lg:sticky lg:top-4 lg:col-span-7" title="Nu" right={<span className="text-[11px] text-slate-500">live · {timeSec(live.state_at ?? live.ts, tz)}</span>}>
           <div className="grid flex-1 place-items-center">
             <Flow live={live} today={status.today} />
           </div>

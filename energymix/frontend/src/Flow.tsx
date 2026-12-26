@@ -162,7 +162,7 @@ export default function Flow({ live, today }: { live: Live; today?: Today | null
   const carDayIdx = activeIdx >= 0 ? activeIdx : Math.max(0, cars.findIndex((c) => c.home));
 
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="mx-auto block h-auto w-full max-w-[620px]">
+    <svg viewBox={`0 0 ${W} ${H}`} className="mx-auto block h-auto w-full max-w-[760px]">
       <Edge node={NODES.sun} power={pv} toHub />
       <Edge node={NODES.grid} power={Math.abs(grid)} toHub={grid > 0} />
       <Edge node={NODES.battery} power={Math.abs(batt)} toHub={batt < 0} />

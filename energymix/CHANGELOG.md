@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.2.85
+- De Nu-kaart rekt niet meer mee met de hoge rechterkolom: hij is zo hoog als zijn inhoud en blijft in beeld
+  (schuift mee) terwijl je rechts door Bijsturen en Accu gezond houden scrollt. Het diagram mag iets groter.
 ## 0.2.84
 - Onderhoudslading (na 14 dagen een keer vol) wacht nu ook als de bekende prijzen eindigen op hun laagste
   punt en dat minstens 2 ct/kWh onder wat het volladen nu gemiddeld kost. De goedkope nacht loopt dan
