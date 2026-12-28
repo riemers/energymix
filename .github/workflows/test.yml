@@ -1,0 +1,94 @@
+# Draait bij elke push naar main en bij elke PR (ook de automatische updates van Renovate).
+# Groen = de add-on bouwt zoals Home Assistant hem bouwt, alle tests slagen en het dashboard start.
+#
+# Draait op de runners van GitHub (gratis voor publieke repo's), voor amd64 en aarch64.
+# Eigen runner? Zet de repo-variabele RUNNER, bv. ["self-hosted","energymix"]. Een runner heeft
+# alleen Docker nodig; alles draait in containers zonder bind mounts (ook met gedeelde socket).
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  addon:
+    name: Add-on bouwen en testen (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: '"ubuntu-latest"'
+          - arch: aarch64
+            runner: '"ubuntu-24.04-arm"'
+    runs-on: ${{ fromJSON(vars.RUNNER || matrix.runner) }}
+    timeout-minutes: 30
+    env:
+      IMG: energymix-test-${{ github.run_id }}
+      RUN: energymix-run-${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Basisimage uit build.yaml (zoals HA bouwt)
+        id: base
+        run: |
+          from=$(sed -n 's/^ *${{ matrix.arch }}: *//p' energymix/build.yaml)
+          test -n "$from"
+          echo "Basisimage: $from"
+          echo "from=$from" >> "$GITHUB_OUTPUT"
+          # De Dockerfile noemt de amd64-image; die moet dezelfde versie hebben als build.yaml
+          df=$(sed -n 's/^ARG BUILD_FROM=//p' energymix/Dockerfile | sed 's/amd64-/${{ matrix.arch }}-/')
+          if [ "$df" != "$from" ]; then
+            echo "::error file=energymix/build.yaml::Dockerfile zegt $df, build.yaml zegt $from. HA bouwt met build.yaml: pas ze samen aan."
+            exit 1
+          fi
+
+      - name: Image bouwen (frontend + Python)
+        run: docker build --pull --build-arg BUILD_FROM=${{ steps.base.outputs.from }} -t "$IMG" energymix
+
+      - name: Tests in de image
+        run: |
+          docker create --name "$RUN-tests" -w /app -e PYTHONDONTWRITEBYTECODE=1 "$IMG" sh -c \
+            "pip3 install -q --no-cache-dir -r /app/requirements-dev.txt && python3 -m pytest -q -p no:cacheprovider \
+             -o asyncio_mode=auto -o asyncio_default_fixture_loop_scope=function tests"
+          docker cp energymix/app/tests "$RUN-tests:/app/tests"
+          docker cp energymix/requirements-dev.txt "$RUN-tests:/app/requirements-dev.txt"
+          docker start -a "$RUN-tests"
+
+      - name: Dashboard start (demo met nepdata)
+        run: |
+          docker run -d --name "$RUN-demo" "$IMG" python3 -m energymix.demo
+          docker exec "$RUN-demo" python3 -c '
+          import json, re, time, urllib.request
+          base = "http://127.0.0.1:8099"
+          for _ in range(60):
+              try:
+                  b = json.load(urllib.request.urlopen(base + "/api/status")); break
+              except OSError:
+                  time.sleep(2)
+          else:
+              raise SystemExit("dashboard antwoordt niet")
+          assert b["plan"]["slots"], "geen plan"
+          assert not b["errors"], b["errors"]
+          html = urllib.request.urlopen(base + "/").read().decode()
+          assert "<div id=\"root\"" in html, "index.html ontbreekt"
+          js = re.search(r"assets/[^\"]+\.js", html).group(0)
+          urllib.request.urlopen(base + "/" + js).read()
+          print("plan met", len(b["plan"]["slots"]), "kwartieren, frontend", js, "laadt")
+          '
+
+      - name: Opruimen
+        if: always()
+        run: |
+          docker logs "$RUN-demo" 2>&1 | tail -30 || true
+          docker rm -f "$RUN-tests" "$RUN-demo" >/dev/null 2>&1 || true
+          docker rmi "$IMG" >/dev/null 2>&1 || true

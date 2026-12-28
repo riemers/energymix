@@ -19,7 +19,7 @@ def test_day_review_compares_plan_with_measured(tmp_path):
                       "soc": 80.0 if i >= 16 else 20.0, "ess_state": 9 if charging else 10,
                       "dvcc_current": 100 if charging else 150, "setpoint_w": 50})
     st.save_plan({"created_at": (start - timedelta(minutes=5)).isoformat(), "slots": slots,
-                  "summary": {"saving_eur": 1.5}}, {})
+                  "summary": {"saving_eur": 1.5}}, {}, TZ)  # met tz: blijft bewaard, ook na 30 dagen
     # Gemeten: 02-04u laden 6 kW à €0,20, 18-20u ontladen 6 kW à €0,50 (huis 6 kW)
     for m in range(0, 24 * 60):
         t = start + timedelta(minutes=m)
