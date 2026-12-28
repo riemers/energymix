@@ -1,9 +1,9 @@
 # Draait bij elke push naar main en bij elke PR (ook de automatische updates van Renovate).
 # Groen = de add-on bouwt zoals Home Assistant hem bouwt, alle tests slagen en het dashboard start.
 #
-# Alleen op een eigen (self-hosted) runner, niet op die van GitHub. Andere runner? Zet de
-# repo-variabele RUNNER, bv. ["self-hosted","energymix"]. De runner heeft alleen Docker nodig;
-# alles draait in containers en zonder bind mounts, dus ook met een gedeelde Docker-socket.
+# Draait op de runners van GitHub (gratis voor publieke repo's), voor amd64 en aarch64.
+# Eigen runner? Zet de repo-variabele RUNNER, bv. ["self-hosted","energymix"]. Een runner heeft
+# alleen Docker nodig; alles draait in containers zonder bind mounts (ook met gedeelde socket).
 name: Tests
 
 on:
@@ -21,10 +21,16 @@ concurrency:
 
 jobs:
   addon:
-    name: Add-on bouwen en testen
-    # Publieke repo: PR's uit een fork van iemand anders draaien niet op de eigen runner
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ${{ fromJSON(vars.RUNNER || '["self-hosted","coolify"]') }}
+    name: Add-on bouwen en testen (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: '"ubuntu-latest"'
+          - arch: aarch64
+            runner: '"ubuntu-24.04-arm"'
+    runs-on: ${{ fromJSON(vars.RUNNER || matrix.runner) }}
     timeout-minutes: 30
     env:
       IMG: energymix-test-${{ github.run_id }}
@@ -35,10 +41,12 @@ jobs:
       - name: Basisimage uit build.yaml (zoals HA bouwt)
         id: base
         run: |
-          from=$(sed -n 's/^ *amd64: *//p' energymix/build.yaml)
-          df=$(sed -n 's/^ARG BUILD_FROM=//p' energymix/Dockerfile)
+          from=$(sed -n 's/^ *${{ matrix.arch }}: *//p' energymix/build.yaml)
+          test -n "$from"
           echo "Basisimage: $from"
           echo "from=$from" >> "$GITHUB_OUTPUT"
+          # De Dockerfile noemt de amd64-image; die moet dezelfde versie hebben als build.yaml
+          df=$(sed -n 's/^ARG BUILD_FROM=//p' energymix/Dockerfile | sed 's/amd64-/${{ matrix.arch }}-/')
           if [ "$df" != "$from" ]; then
             echo "::error file=energymix/build.yaml::Dockerfile zegt $df, build.yaml zegt $from. HA bouwt met build.yaml: pas ze samen aan."
             exit 1

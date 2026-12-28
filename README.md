@@ -40,7 +40,7 @@ cd ../frontend && npm run dev             # hot reload, proxyt /api naar :8099
 ### Automatisch testen
 
 `.github/workflows/test.yml` draait bij elke PR (ook de updates van Renovate) en elke push naar
-`main` op de eigen runner (`self-hosted, coolify`; andere labels via repo-variabele `RUNNER`). Hij bouwt
+`main` op de runners van GitHub, voor amd64 en aarch64 (eigen runner kan via repo-variabele `RUNNER`). Hij bouwt
 de image zoals HA dat doet (basisimage uit `build.yaml`, `npm ci` voor de frontend), draait alle tests
 in die image en start de demo om te zien dat het dashboard en de API antwoorden. Groen = veilig om
 te mergen.
