@@ -2,5 +2,21 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:recommended"
+  ],
+  "customManagers": [
+    {
+      "description": "HA bouwt de add-on met de basisimage uit build.yaml, niet die uit de Dockerfile",
+      "customType": "regex",
+      "managerFilePatterns": ["/(^|/)build\\.yaml$/"],
+      "matchStrings": ["(?:amd64|aarch64): (?<depName>ghcr\\.io/home-assistant/[a-z0-9]+-base-python):(?<currentValue>\\S+)"],
+      "datasourceTemplate": "docker"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Dockerfile en build.yaml samen bijwerken (de test eist dat ze gelijk zijn)",
+      "matchPackageNames": ["/^ghcr\\.io/home-assistant/[a-z0-9]+-base-python$/"],
+      "groupName": "HA basisimage"
+    }
   ]
 }

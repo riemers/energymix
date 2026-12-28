@@ -27,8 +27,8 @@ Web-UI: React via HA Ingress (zijbalk) of poort 8099
 ## Ontwikkelen
 
 ```bash
-pip install -r energymix/requirements.txt pytest pytest-asyncio
-pytest                                    # planner-tests (incl. wintertijd, kwartierprijzen)
+pip install -r energymix/requirements.txt -r energymix/requirements-dev.txt
+pytest                                    # alle tests, incl. rooktest van de API met nepdata
 
 cd energymix/frontend && npm install && npm run build
 cd ../app && python -m energymix.demo     # UI met nepdata op http://localhost:8099
@@ -36,3 +36,11 @@ cd ../app && python -m energymix.demo     # UI met nepdata op http://localhost:8
 #   (met ha_url + ha_token in die options.json)
 cd ../frontend && npm run dev             # hot reload, proxyt /api naar :8099
 ```
+
+### Automatisch testen
+
+`.github/workflows/test.yml` draait bij elke PR (ook de updates van Renovate) en elke push naar
+`main` op de eigen runner (`self-hosted, coolify`; andere labels via repo-variabele `RUNNER`). Hij bouwt
+de image zoals HA dat doet (basisimage uit `build.yaml`, `npm ci` voor de frontend), draait alle tests
+in die image en start de demo om te zien dat het dashboard en de API antwoorden. Groen = veilig om
+te mergen.
